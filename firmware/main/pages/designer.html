@@ -678,13 +678,14 @@ const PREF_DEFAULTS = { grid: true, snap: true, oneBit: true, ox: 0, oy: 0,
                         fit: { area: 'whole', margin: 1, trim: true, rotate: true } };
 const FIT_AREAS = ['whole', 'left', 'right', 'top', 'bottom', 'box'];
 
-// Dots per mm. The nominal rule (8 and 12) sizes a label from millimetres once, on import. The true pitch
-// (dpi / 25.4) turns dots into the millimetres the user sees and sizes new designs from them.
-const dotsPerMm = dpi => (dpi === 300 ? 12 : 8);
-const trueDpmm = dpi => dpi / 25.4;
+// Dots per mm. The true pitch is the bridge's (zpl_true_dpmm(), which Kit.dpmm() reports): exactly 8 at 203 dpi, whose
+// head is 8 dots/mm, and 300 / 25.4 at 300 dpi. Every millimetre the page shows or takes is converted with it. The
+// nominal rule (8 and 12) is used in one place only: cleanDesign() sizing a design from a file that has no dots.
+const nominalDpmm = dpi => (dpi === 300 ? 12 : 8);
+const trueDpmm = dpi => (dpi === 300 ? 300 / 25.4 : 8);
 const dotsToMm = (dots, dpi) => dots / trueDpmm(dpi);
 const mmToDots = (mm, dpi) => Math.round(mm * trueDpmm(dpi));
-const nominalDots = (mm, dpi) => Math.round(mm * dotsPerMm(dpi));
+const nominalDots = (mm, dpi) => Math.round(mm * nominalDpmm(dpi));
 const labelDots = d => ({ W: d.stock.W, H: d.stock.H });
 const designMm = d => ({ w: dotsToMm(d.stock.W, d.stock.dpi), l: dotsToMm(d.stock.H, d.stock.dpi) });
 
@@ -705,13 +706,13 @@ const presetIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(
 const cleanVarName = s => String(s).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, VAR_NAME_MAX).replace(/_+$/, '');
 
 // The size of a new design: the label the printer reports, in its own dots, at the resolution its dpmm names (8 is
-// 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM by the nominal rule at that resolution.
+// 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM at the true pitch of that resolution.
 function newStock(printer) {
   const p = printer || {};
   const dpi = p.dpmm === 12 ? 300 : 203;
   const known = (p.dpmm === 8 || p.dpmm === 12) && p.width_dots > 0 && p.length_dots > 0;
   return known ? { W: p.width_dots, H: p.length_dots, dpi, feed: 'normal' }
-               : { W: nominalDots(STARTER_W_MM, dpi), H: nominalDots(STARTER_L_MM, dpi), dpi, feed: 'normal' };
+               : { W: mmToDots(STARTER_W_MM, dpi), H: mmToDots(STARTER_L_MM, dpi), dpi, feed: 'normal' };
 }
 
 const isNum = v => typeof v === 'number' && isFinite(v);
@@ -835,19 +836,21 @@ function parseDesignFile(text, env) {
   return r;
 }
 
-// ---- the index of designs on the bridge: [{ id, name, dpi, W, H, lastUsed }] ----
-const indexEntry = (d, lastUsed) => ({ id: d.id, name: d.name, dpi: d.stock.dpi, W: d.stock.W, H: d.stock.H, lastUsed });
-// A stored index, entry by entry; anything unusable is dropped. null when it is not an array.
+// ---- the index of designs on the bridge: [{ id, name, dpi, W, H, presetId, lastUsed }] ----
+const indexEntry = (d, lastUsed) => ({ id: d.id, name: d.name, dpi: d.stock.dpi, W: d.stock.W, H: d.stock.H,
+                                       presetId: d.stock.presetId || null, lastUsed });
+// A stored index, entry by entry, each rebuilt from known keys; anything unusable is dropped. null when it is not an array.
 function cleanIndex(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [], seen = new Set();
   for (const e of raw) {
     const id = own(e, 'id'), dpi = own(e, 'dpi'), W = own(e, 'W'), H = own(e, 'H'), name = own(e, 'name'), used = own(e, 'lastUsed');
+    const pid = own(e, 'presetId');
     if (!designIdOk(id) || seen.has(id)) continue;
     if (!(dpi === 203 || dpi === 300) || !dotsOk(W) || !dotsOk(H)) continue;
     seen.add(id);
     out.push({ id, name: typeof name === 'string' ? name.slice(0, NAME_MAX) : 'Untitled', dpi, W: Math.round(W), H: Math.round(H),
-               lastUsed: isNum(used) && used >= 0 ? used : 0 });
+               presetId: presetIdOk(pid) ? pid : null, lastUsed: isNum(used) && used >= 0 ? used : 0 });
   }
   return out;
 }
@@ -857,19 +860,106 @@ function indexMismatch(listIds, index) {
   const missing = listIds.filter(id => !have.has(id)), gone = index.filter(e => !listed.has(e.id)).map(e => e.id);
   return { same: !missing.length && !gone.length, missing, gone };
 }
-// The repaired index: entries still listed, plus an entry for each missing design that could be read (found: id -> entry).
-function mergeIndex(index, listIds, found) {
-  const listed = new Set(listIds), out = index.filter(e => listed.has(e.id));
-  for (const id of listIds) if (found.has(id) && !out.some(e => e.id === id)) out.push(found.get(id));
+// The stored index with this page's changes put in by id (changes: id -> entry, or null for a deleted design). Entries
+// this page did not touch are kept. For the same id the entry with the newer lastUsed wins; a deletion always does.
+function applyIndexChanges(stored, changes) {
+  const out = stored.slice();
+  for (const [id, e] of changes) {
+    const i = out.findIndex(x => x.id === id);
+    if (e === null) { if (i >= 0) out.splice(i, 1); continue; }
+    if (i < 0) out.push(e);
+    else if (e.lastUsed >= out[i].lastUsed) out[i] = e;
+  }
   return out;
 }
-// The design to open first: the most recently used whose length is within OPEN_FIRST_MM of the loaded label's, at the
-// design's own resolution; with no reading (lengthMm not a positive number) the most recently used; else null (the starter).
-function pickFirst(index, lengthMm) {
+// The index rebuilt against the listing. base: the stored index with this page's changes. Entries that are listed stay
+// as they are; entries whose design is not listed go. A listed design missing from base gets the entry read from its
+// body (found: id -> entry), with the lastUsed this page already knows for it (known: id -> entry), else 0. A listed
+// design whose body could not be read keeps the entry this page knows, as it was; with none it is left out until a
+// later rebuild can read it.
+function rebuildIndex(base, listIds, found, known) {
+  const listed = new Set(listIds), out = base.filter(e => listed.has(e.id)), have = new Set(out.map(e => e.id));
+  for (const id of listIds) {
+    if (have.has(id)) continue;
+    const k = known.get(id), f = found.get(id);
+    if (f) out.push({ id: f.id, name: f.name, dpi: f.dpi, W: f.W, H: f.H, presetId: f.presetId, lastUsed: k ? k.lastUsed : 0 });
+    else if (k) out.push(k);
+    have.add(id);
+  }
+  return out;
+}
+// A design changed on another device since this page loaded it: the stored entry's lastUsed is newer than the one this
+// page loaded (loaded is undefined for a design this page made, which has nothing to compare).
+function editConflict(stored, id, loaded) {
+  const e = stored.find(x => x.id === id);
+  return !!e && isNum(loaded) && e.lastUsed > loaded;
+}
+// Does a save write? An explicit Save writes anything not yet stored; leaving the editor, switching design and printing
+// write only unsaved changes, so an unedited starter or new design is never stored by them.
+const saveWanted = (explicit, dirty, onBridge) => (explicit ? dirty || !onBridge : dirty);
+// A stock preset's size, by the kit's number rule (a number, as matchStock() takes it), counted only when positive and finite.
+const stockMm = v => (isNum(v) && v > 0 ? v : 0);
+// The design to open first, by most recent use (ties keep the index's order):
+//   1. one drawn for the loaded stock (its presetId is the id of loaded, the stock preset matching the reading);
+//   2. else one whose length is within OPEN_FIRST_MM of the loaded stock's printable lMm, at the design's resolution;
+//   3. else one whose length is within OPEN_FIRST_MM of the label length the printer reports (lengthMm);
+//   4. else, with a reading, null (the starter); with no reading, the most recently used, else null.
+function pickFirst(index, loaded, lengthMm) {
   const sorted = index.slice().sort((a, b) => b.lastUsed - a.lastUsed);
-  if (!(lengthMm > 0)) return sorted.length ? sorted[0].id : null;
-  const hit = sorted.find(e => Math.abs(dotsToMm(e.H, e.dpi) - lengthMm) <= OPEN_FIRST_MM);
-  return hit ? hit.id : null;
+  const near = len => { const e = sorted.find(x => Math.abs(dotsToMm(x.H, x.dpi) - len) <= OPEN_FIRST_MM); return e ? e.id : null; };
+  const st = loaded && typeof loaded === 'object' ? loaded : null;
+  if (st && presetIdOk(st.id)) { const e = sorted.find(x => x.presetId === st.id); if (e) return e.id; }
+  const lMm = st ? stockMm(st.lMm) : 0;
+  if (lMm) { const id = near(lMm); if (id) return id; }
+  if (isNum(lengthMm) && lengthMm > 0) return near(lengthMm);
+  return sorted.length ? sorted[0].id : null;
+}
+
+// ---- print rows kept in page-designer/rows: { <design id>: { rows: [{ v: { VAR: text }, q }], used } } ----
+const ROWS_MAX = 100;                   // rows kept for one design
+const ROWS_DESIGNS_MAX = 20;            // designs whose rows are kept; the least recently used go first
+const ROW_VARS_MAX = 50;                // values kept in one row
+const ROW_VALUE_MAX = 200;              // characters of one value
+const ROW_QTY_MAX = 9999;               // labels for one row
+// One design's rows, rebuilt from known keys: values only for proper variable names, as text, cut to ROW_VALUE_MAX.
+function cleanRowList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const r of raw.slice(0, ROWS_MAX)) {
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    const vin = own(r, 'v'), q = own(r, 'q'), v = {};
+    if (vin && typeof vin === 'object' && !Array.isArray(vin)) {
+      for (const k of Object.keys(vin).slice(0, ROW_VARS_MAX)) {
+        if (k === '' || cleanVarName(k) !== k) continue;
+        const x = vin[k];
+        if (typeof x === 'string') v[k] = x.slice(0, ROW_VALUE_MAX);
+      }
+    }
+    out.push({ v, q: Number.isInteger(q) && q >= 1 && q <= ROW_QTY_MAX ? q : 1 });
+  }
+  return out;
+}
+// The stored rows: a Map of design id -> { rows, used }, the ROWS_DESIGNS_MAX most recently used. Unusable ids are dropped.
+function cleanRows(raw) {
+  const all = [];
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const id of Object.keys(raw)) {
+      if (!designIdOk(id)) continue;
+      const e = raw[id], used = own(e, 'used');
+      if (!e || typeof e !== 'object') continue;
+      all.push([id, { rows: cleanRowList(own(e, 'rows')), used: isNum(used) && used >= 0 ? used : 0 }]);
+    }
+  }
+  return new Map(all.sort((a, b) => b[1].used - a[1].used).slice(0, ROWS_DESIGNS_MAX));
+}
+// The item to store, from the Map: the most recently used designs first, then the least recently used dropped until it
+// fits in an item, and as a last resort rows dropped from the end of the one left.
+function rowsItem(map) {
+  const list = [...map].sort((a, b) => b[1].used - a[1].used).slice(0, ROWS_DESIGNS_MAX).map(([id, e]) => [id, { rows: e.rows.slice(), used: e.used }]);
+  const item = () => Object.fromEntries(list);
+  while (list.length > 1 && utf8Len(JSON.stringify(item())) > DESIGN_ITEM_MAX) list.pop();
+  while (list.length && list[0][1].rows.length && utf8Len(JSON.stringify(item())) > DESIGN_ITEM_MAX) list[0][1].rows.pop();
+  return item();
 }
 
 // ---- stored size ----
@@ -907,9 +997,8 @@ function cleanPrefs(raw) {
 }
 
 // ---- fit before printing ----
-// Judged in millimetres. The design's side is its dots over the nominal dots per mm of its dpi (8 or 12), the size the
-// user chose; the label's side is the reading's dots over the true dots per mm. It fits when it is no more than
-// FIT_TOL_MM larger on either side, so the nominal and true pitch (1.6 per cent apart at 300 dpi) do not refuse it.
+// Judged in millimetres. The design's side is its dots over the true dots per mm of its dpi; the label's side is the
+// reading's dots over the reading's true_dpmm. It fits when it is no more than FIT_TOL_MM larger on either side.
 const FIT_TOL_MM = 1.0;
 const DPI_OF_DPMM = { 8: 203, 12: 300 };
 // Two sizes to show, to one decimal; two decimals when rounding would make them look equal.
@@ -918,7 +1007,8 @@ function mmPair(a, b) {
   return x === y && a !== b ? [a.toFixed(2), b.toFixed(2)] : [x, y];
 }
 // r: { dpmm, dpi, wMm, lMm } as the page reads the printer (wMm and lMm are 0 when the dots are missing), or null for no
-// reading. stock: the loaded preset ({ wMm, lMm } printable size) or null. Returns { ok, checked, why }.
+// reading. stock: the loaded preset ({ wMm, lMm } printable size) or null; a preset whose sizes are not positive
+// numbers is not counted. Returns { ok, checked, why }.
 function fitCheck(d, r, stock) {
   const why = [];
   if (!r) return { ok: true, checked: false, why };
@@ -927,7 +1017,8 @@ function fitCheck(d, r, stock) {
   } else if (d.stock.dpi !== r.dpi) {
     why.push(`This design is ${d.stock.dpi} dpi and the printer is ${r.dpi} dpi.`);
   } else {
-    const g = dotsPerMm(d.stock.dpi), dw = d.stock.W / g, dl = d.stock.H / g, sOk = stock && stock.wMm > 0 && stock.lMm > 0;
+    const dw = dotsToMm(d.stock.W, d.stock.dpi), dl = dotsToMm(d.stock.H, d.stock.dpi);
+    const sw = stockMm(stock && stock.wMm), sl = stockMm(stock && stock.lMm), sOk = sw > 0 && sl > 0;
     const side = (dm, labelMm, stockMm, wide) => {
       // the smaller limit decides, and the sentence names it: the loaded stock when its printable size is the smaller
       const useStock = sOk && (!(labelMm > 0) || stockMm <= labelMm);
@@ -937,8 +1028,8 @@ function fitCheck(d, r, stock) {
       why.push(wide ? `The design is ${a} mm wide but ${useStock ? 'the loaded stock' : 'the label in the printer'} prints ${b} mm.`
                     : `The design is ${a} mm long but ${useStock ? 'the loaded stock' : 'the label in the printer'} is ${b} mm long.`);
     };
-    side(dw, r.wMm, sOk ? stock.wMm : 0, true);
-    side(dl, r.lMm, sOk ? stock.lMm : 0, false);
+    side(dw, r.wMm, sOk ? sw : 0, true);
+    side(dl, r.lMm, sOk ? sl : 0, false);
   }
   return { ok: !why.length, checked: true, why };
 }
@@ -947,7 +1038,7 @@ function fitCheck(d, r, stock) {
 const ptToDots = (pt, dpi) => pt * dpi / 72;
 const clampEl = v => Math.max(-ELEMENT_DOTS_MAX, Math.min(ELEMENT_DOTS_MAX, v));   // an element's position or size, in dots
 const fmtMm = (dots, dpi) => dotsToMm(dots, dpi).toFixed(2);
-const nenv = () => ({ uid, match: (W, H, dpi) => Stocks.match(dotsToMm(W, dpi), dotsToMm(H, dpi)) });
+const nenv = () => ({ uid, match: (W, H, dpi) => Stocks.match(W, H, dpi) });
 
 // ---------- starter design ----------
 // A design nobody has saved yet: one text element on the label the printer reports, in the printer's own dots, or on
@@ -955,7 +1046,7 @@ const nenv = () => ({ uid, match: (W, H, dpi) => Stocks.match(dotsToMm(W, dpi), 
 function starterDesign(printer) {
   const stock = newStock(printer), { W, H, dpi } = stock;
   const d = { id: makeDesignId(Designs.ids()), name: 'Starter', stock, elements: [] };
-  const g = dotsPerMm(dpi), m = Math.min(2 * g, Math.floor(W / 8));
+  const m = Math.min(Math.round(2 * trueDpmm(dpi)), Math.floor(W / 8));
   const sizePt = 14, h = Math.max(1, Math.min(H, Math.round(ptToDots(sizePt, dpi) * 1.4)));
   d.elements.push({ id: 'el-text', type: 'text', name: 'Text', text: 'Label text', sizePt, align: 'center', shrink: true,
                     x: m, y: Math.round((H - h) / 2), w: Math.max(1, W - 2 * m), h });
@@ -972,8 +1063,8 @@ const Stocks = {
   items: null,
   list() { if (!this.items) this.items = this.seed.slice(); return this.items; },
   get(id) { return this.list().find(s => s.id === id) || null; },
-  // a design's millimetres come from its dots, so a preset matches within a dot of rounding
-  match(wMm, lMm) { return this.list().find(s => Math.abs(s.wMm - wMm) < 0.15 && Math.abs(s.lMm - lMm) < 0.15) || null; },
+  // a preset matches a design whose dots are its millimetres at the true pitch of the design's resolution
+  match(W, H, dpi) { return this.list().find(s => mmToDots(s.wMm, dpi) === W && mmToDots(s.lMm, dpi) === H) || null; },
   save(s) { const l = this.list().filter(x => x.id !== s.id); l.push(s); l.sort((a, b) => a.name.localeCompare(b.name)); this.items = l; },
   remove(id) { const l = this.list().filter(x => x.id !== id); this.items = l.length ? l : this.seed.slice(); }
 };
@@ -1015,9 +1106,10 @@ window.addEventListener('pagehide', () => { if (prefsTimer) { clearTimeout(prefs
 function printerRead() {
   const p = Kit.state.printer;
   if (!p || !(p.dpmm > 0)) return null;
-  const pitch = Kit.dpmm() || p.dpmm;                       // true dots per mm, for millimetres
+  const dpi = DPI_OF_DPMM[p.dpmm] || null;
+  const pitch = Kit.dpmm() || (dpi ? trueDpmm(dpi) : p.dpmm);  // the reading's true_dpmm, for millimetres
   const wDots = p.width_dots > 0 ? p.width_dots : 0, lDots = p.length_dots > 0 ? p.length_dots : 0;
-  return { dpmm: p.dpmm, dpi: DPI_OF_DPMM[p.dpmm] || null, wDots, lDots, wMm: wDots / pitch, lMm: lDots / pitch };
+  return { dpmm: p.dpmm, dpi, wDots, lDots, wMm: wDots / pitch, lMm: lDots / pitch };
 }
 const mmText = v => (+v.toFixed(1)).toString();
 // Blocking check before printing (fitCheck in the designs block). With no reading nothing is blocked and `checked` is false.
@@ -1207,23 +1299,23 @@ function renderBits(d, values, { skipIds } = {}) {
   }
   return { bits, W, H, BPR };
 }
-// Images: draw at 8× and average each 8×8 block, so every printer dot gets the true fraction of ink it covers
-// (browser image scaling isn't a real area average). Transparent areas count as white.
-const SS = 8, _ss = document.createElement('canvas'), _ssx = _ss.getContext('2d', { willReadFrequently: true });
+// Images: draw at IMG_SS× and average each IMG_SS×IMG_SS block, so every printer dot gets the true fraction of ink it
+// covers (browser image scaling isn't a real area average). Transparent areas count as white.
+const _ss = document.createElement('canvas'), _ssx = _ss.getContext('2d', { willReadFrequently: true });
 function imageBits(el, d, bits, W, H, BPR) {
   const x0 = Math.max(0, Math.floor(el.x + (+el.fx || 0)) - 1), y0 = Math.max(0, Math.floor(el.y + (+el.fy || 0)) - 1);
   const x1 = Math.min(W, Math.ceil(el.x + el.w + (+el.fx || 0)) + 1), y1 = Math.min(H, Math.ceil(el.y + el.h + (+el.fy || 0)) + 1);
   const bw = x1 - x0, bh = y1 - y0; if (bw <= 0 || bh <= 0) return;
-  _ss.width = bw * SS; _ss.height = bh * SS;
+  _ss.width = bw * IMG_SS; _ss.height = bh * IMG_SS;
   _ssx.setTransform(1, 0, 0, 1, 0, 0); _ssx.fillStyle = '#fff'; _ssx.fillRect(0, 0, _ss.width, _ss.height);
-  _ssx.setTransform(SS, 0, 0, SS, -x0 * SS, -y0 * SS);
+  _ssx.setTransform(IMG_SS, 0, 0, IMG_SS, -x0 * IMG_SS, -y0 * IMG_SS);
   drawElement(_ssx, el, undefined, d.stock.dpi);
   const px = _ssx.getImageData(0, 0, _ss.width, _ss.height).data, rw = _ss.width;
   const thr = ((el.threshold == null ? 50 : el.threshold) / 100) * 255;
   for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
     let sum = 0;
-    for (let j = 0; j < SS; j++) { let i = ((by * SS + j) * rw + bx * SS) * 4; for (let k = 0; k < SS; k++, i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; }
-    const lum = sum / (SS * SS), x = x0 + bx, y = y0 + by;
+    for (let j = 0; j < IMG_SS; j++) { let i = ((by * IMG_SS + j) * rw + bx * IMG_SS) * 4; for (let k = 0; k < IMG_SS; k++, i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; }
+    const lum = sum / (IMG_SS * IMG_SS), x = x0 + bx, y = y0 + by;
     let on = lum < thr;
     if (el.invert) on = !on && x >= el.x && x < el.x + el.w && y >= el.y && y < el.y + el.h;
     if (on) bits[y * BPR + (x >> 3)] |= 0x80 >> (x & 7);
@@ -1283,14 +1375,23 @@ const App = {
 
 // ---------- designs on the bridge ----------
 // designs/<id> is one design; designs/index lists them (see indexEntry()). Nothing is written while a design is edited:
-// Save, leaving the editor, switching design and printing write it. The body is written first and the index second; an
-// index that falls behind is rebuilt from the listing. A bridge that cannot store keeps designs in memory for the session.
+// Save writes it, and leaving the editor, switching design and printing write unsaved changes only (saveWanted()). The
+// body is written first. The index is then read, this page's change merged into it by id (applyIndexChanges()) and
+// written back, so another tab's or device's entries are kept. A failed index write is remembered and tried again on
+// the next save and when the design list opens. The index is rebuilt from the listing only when it is absent or
+// disagrees with the listing, never after a failed read. A bridge that cannot store keeps designs in memory.
 const DESIGN_COLL = 'designs', INDEX_ITEM = 'index';
+// Everything that reads designs to change the index, and everything that writes it, runs one at a time, in order:
+// saves, deletes, prints counted as a use, and rebuilds. A delete therefore waits for a save of the same design.
+let chain = Promise.resolve();
+function serial(fn) { const p = chain.then(fn, fn); chain = p.then(() => {}, () => {}); return p; }
 const Designs = {
-  index: null,         // [{ id, name, dpi, W, H, lastUsed }], or null when it could not be read
-  stale: false,        // the index is known to differ from what is stored
+  index: null,         // the stored index as last read, with this page's changes; null when it could not be read
   error: '',
-  mem: new Map(),      // id -> design JSON, when the bridge cannot store designs
+  behind: false,       // some of this page's changes are not in the stored index yet
+  changes: new Map(),  // id -> entry, or null for a deleted design: this page's changes not yet in the stored index
+  loaded: new Map(),   // id -> the lastUsed of the design when this page loaded it or last saved it
+  mem: new Map(),      // id -> { json, exported }, when the bridge cannot store designs
   ready() { return Kit.state.store === 'ready'; },
   ids() { return (this.index || []).map(e => e.id); },
   // newest first; the open design is included even when it has not been saved yet
@@ -1299,70 +1400,110 @@ const Designs = {
     if (App.design && !list.some(e => e.id === App.design.id)) list.push(indexEntry(App.design, Date.now()));
     return list.sort((a, b) => b.lastUsed - a.lastUsed);
   },
-  // Reads the index: one request. Only when there is none is the listing asked, in case designs exist without one.
+  // The stored index: { stored, absent }, absent when there is none (404) or it is not an index at all. A failed read throws.
+  async readStored() {
+    const raw = await Kit.store.get(DESIGN_COLL, INDEX_ITEM), idx = cleanIndex(raw);
+    return { stored: idx || [], absent: !idx };
+  },
+  // Start-up: one request, for the index. Only when there is none is the listing asked, in case designs exist without one.
   async init() {
     this.error = '';
     if (!this.ready()) { this.index = this.index || []; return; }
-    try {
-      const raw = await Kit.store.get(DESIGN_COLL, INDEX_ITEM), idx = cleanIndex(raw);
-      this.index = idx || [];
-      if (raw !== null && (!idx || idx.length !== raw.length)) this.stale = true;
-      if (raw === null) {
-        const r = await Kit.store.list(DESIGN_COLL);
-        if (r.items.some(i => i.id !== INDEX_ITEM)) await this.reconcile(r);
-      }
-    } catch (e) { this.index = null; this.error = e && e.message ? e.message : 'The bridge did not answer.'; }
-  },
-  // Compares the index with the listing and repairs it: designs missing from it are read, entries without a body are
-  // dropped. Resolves the listing ({ items, free, total }).
-  async reconcile(listing) {
-    const r = listing || await Kit.store.list(DESIGN_COLL);
-    const ids = r.items.map(i => i.id).filter(designIdOk), idx = this.index || [], dec = indexMismatch(ids, idx);
-    if (!dec.same || this.stale || this.index === null) {
-      const found = new Map();
-      for (const id of dec.missing) { try { found.set(id, indexEntry(await this.read(id), 0)); } catch { /* unreadable: left out */ } }
-      await this.writeIndex(mergeIndex(idx, ids, found));
+    let s;
+    try { s = await this.readStored(); }
+    catch (e) { this.index = null; this.error = e && e.message ? e.message : 'The bridge did not answer.'; return; }
+    this.index = applyIndexChanges(s.stored, this.changes);
+    if (s.absent) {
+      try { const r = await Kit.store.list(DESIGN_COLL); if (r.items.some(i => designIdOk(i.id))) await this.reconcile(r, s); }
+      catch { /* compared again when the design list opens */ }
     }
+  },
+  // The stored index read again, with this page's changes; when it cannot be read, what the page knew is kept.
+  async refresh() {
+    if (!this.ready()) return;
+    try { this.index = applyIndexChanges((await this.readStored()).stored, this.changes); } catch { /* kept as it was */ }
+  },
+  async putIndex(next) {
+    this.index = next;
+    try { await Kit.store.put(DESIGN_COLL, INDEX_ITEM, next); this.changes.clear(); this.behind = false; }
+    catch { this.behind = true; }      // tried again on the next save and when the design list opens
+  },
+  // This page's changes written into the stored index: read, merged by id, written. With no readable index, nothing is
+  // written and the changes wait; with none at all, it is rebuilt from the listing.
+  async merge(s) {
+    if (!s) { this.index = applyIndexChanges(this.index || [], this.changes); this.behind = true; return; }
+    if (s.absent) { try { await this.reconcile(null, s); return; } catch { /* the listing failed: the changes are written alone */ } }
+    await this.putIndex(applyIndexChanges(s.stored, this.changes));
+  },
+  async readOrNull() { try { return await this.readStored(); } catch { return null; } },
+  // Compares the index with the listing; rebuilds it when it is absent or they disagree, or writes this page's waiting
+  // changes. Missing designs are read one at a time (the bridge has one server task). A failed read of the index throws,
+  // and nothing is written. Resolves the listing ({ items, free, total }).
+  async reconcile(listing, stored) {
+    const r = listing || await Kit.store.list(DESIGN_COLL);
+    const ids = r.items.map(i => i.id).filter(designIdOk);
+    const s = stored || await this.readStored();
+    const base = applyIndexChanges(s.stored, this.changes), dec = indexMismatch(ids, base);
+    if (dec.same && !s.absent && !this.changes.size) { this.index = base; return r; }
+    const known = new Map((this.index || []).concat(base).map(e => [e.id, e]));
+    const found = new Map();
+    for (const id of dec.missing) { try { found.set(id, indexEntry(await this.read(id), 0)); } catch { /* kept as known, else left out */ } }
+    await this.putIndex(rebuildIndex(base, ids, found, known));
     return r;
   },
   async read(id) {
     if (!this.ready()) {
-      const j = this.mem.get(id);
-      if (!j) throw new Error('That design is no longer in memory.');
-      return normaliseDesign(JSON.parse(j), nenv());
+      const m = this.mem.get(id);
+      if (!m) throw new Error('That design is no longer in memory.');
+      return normaliseDesign(JSON.parse(m.json), nenv());
     }
     const raw = await Kit.store.get(DESIGN_COLL, id);
     if (raw === null) throw new Error('That design is no longer on the bridge.');
-    let d; try { d = normaliseDesign(raw, nenv()); } catch { throw new Error('That stored design is damaged.'); }
-    d.id = id;
+    const r = cleanDesign(raw, nenv());
+    if (!r.ok) throw new Error('That stored design is damaged' + (r.why ? ' (' + r.why + ')' : '') + '.');
+    r.design.id = id;
+    return r.design;
+  },
+  // read to be shown: what it was last used at is remembered, to notice a later change on another device
+  async open(id) {
+    const d = await this.read(id), e = (this.index || []).find(x => x.id === id);
+    if (e) this.loaded.set(id, e.lastUsed); else this.loaded.delete(id);
     return d;
   },
-  async writeIndex(next) {
-    this.index = next;
-    try { await Kit.store.put(DESIGN_COLL, INDEX_ITEM, next); this.stale = false; } catch { this.stale = true; }   // the next rebuild repairs it
-  },
-  async save(d) {
-    if (this.index === null) await this.reconcile();
-    else if (this.stale) { try { await this.reconcile(); } catch { /* the body is written anyway */ } }
+  // ask(d) resolves 'over', 'copy' or '' when the design was changed on another device since this page loaded it
+  async save(d, ask) {
+    const s = await this.readOrNull();             // unreadable: the body is still written, the index waits
+    if (s && editConflict(s.stored, d.id, this.loaded.get(d.id))) {
+      const how = await ask(d);
+      if (how === 'copy') { d.id = makeDesignId(this.ids().concat(s.stored.map(e => e.id))); d.name = (d.name + ' (copy)').slice(0, NAME_MAX); }
+      else if (how !== 'over') throw new Error('it was changed on another device, and was not saved over.');
+    }
     await Kit.store.put(DESIGN_COLL, d.id, d);
-    await this.writeIndex((this.index || []).filter(e => e.id !== d.id).concat(indexEntry(d, Date.now())));
+    const e = indexEntry(d, Date.now()), wasBehind = this.behind;
+    this.changes.set(d.id, e); this.loaded.set(d.id, e.lastUsed);
+    await this.merge(s);
+    if (s && !s.absent && wasBehind && !this.behind) { try { await this.reconcile(); } catch { /* compared again when the list opens */ } }
   },
   stash(d) {
-    this.mem.set(d.id, JSON.stringify(d));
-    this.index = (this.index || []).filter(e => e.id !== d.id).concat(indexEntry(d, Date.now()));
+    this.mem.set(d.id, { json: JSON.stringify(d), exported: App.design === d && App.exported });
+    this.index = applyIndexChanges(this.index || [], new Map([[d.id, indexEntry(d, Date.now())]]));
   },
   async remove(id) {
     if (!this.ready()) { this.mem.delete(id); this.index = (this.index || []).filter(e => e.id !== id); return; }
-    if (this.index === null) await this.reconcile();
     await Kit.store.del(DESIGN_COLL, id);
-    await this.writeIndex((this.index || []).filter(e => e.id !== id));
+    this.changes.set(id, null); this.loaded.delete(id);
+    await this.merge(await this.readOrNull());
   },
-  // a print counts as a use
+  // a print counts as a use: lastUsed moves to now, merged into the stored index like a save
   async touch(id) {
-    const e = (this.index || []).find(x => x.id === id);
+    if (!this.ready()) return;
+    const s = await this.readOrNull(), e = (s && s.stored.find(x => x.id === id)) || (this.index || []).find(x => x.id === id);
     if (!e) return;
-    e.lastUsed = Date.now();
-    if (this.ready()) await this.writeIndex(this.index);
+    const t = { id: e.id, name: e.name, dpi: e.dpi, W: e.W, H: e.H, presetId: e.presetId, lastUsed: Date.now() };
+    // a design changed on another device since it was loaded stays so, and a later save still asks
+    if (this.loaded.has(id) && !(s && editConflict(s.stored, id, this.loaded.get(id)))) this.loaded.set(id, t.lastUsed);
+    this.changes.set(id, t);
+    await this.merge(s);
   }
 };
 
@@ -1374,8 +1515,16 @@ function updateUnsaved() {
   if (u !== unsavedShown && App.design) { unsavedShown = u; renderDesignSelect(); }   // the picker names the open design as unsaved
 }
 function markDirty() { App.dirty = true; App.rev++; App.exported = false; updateUnsaved(); }
-// leaving the page loses unsaved work, unless the bridge cannot store and the work is in a downloaded file
-window.addEventListener('beforeunload', e => { if (App.dirty && (Designs.ready() || !App.exported)) { e.preventDefault(); e.returnValue = ''; } });
+// What closing the page would lose: unsaved changes (unless the bridge cannot store and they are downloaded), and, when
+// the bridge cannot store, any design held only in this page's memory and not downloaded.
+function workAtRisk() {
+  if (App.dirty && (Designs.ready() || !App.exported)) return true;
+  if (Designs.ready()) return false;
+  const open = App.design ? App.design.id : null;
+  if (open && Designs.mem.has(open) && !App.exported) return true;
+  return [...Designs.mem].some(([id, m]) => id !== open && !m.exported);
+}
+window.addEventListener('beforeunload', e => { if (workAtRisk()) { e.preventDefault(); e.returnValue = ''; } });
 
 const dismissLink = kind => ` <button class="btn-link dismiss-notice" data-kind="${kind}">Dismiss</button>`;
 document.addEventListener('click', e => {
@@ -1383,22 +1532,21 @@ document.addEventListener('click', e => {
   if (e.target.closest('.try-save')) saveDesign({ explicit: true });
 });
 
-// One save at a time. Resolves true when the design is stored (or nothing needed storing).
-let saveChain = Promise.resolve(true);
-function saveDesign(o) {
-  const run = () => doSave(!!(o && o.explicit));
-  saveChain = saveChain.then(run, run);
-  return saveChain;
+// One save at a time, with the other index work. Resolves true when the design is stored (or nothing needed storing).
+function saveDesign(o) { return serial(() => doSave(!!(o && o.explicit))); }
+function askConflict(d) {
+  if (confirm('This design was changed on another device. Save anyway?\n\nOK saves over those changes. Cancel offers to save yours as a copy.')) return 'over';
+  return confirm(`Save your changes as a new design, “${d.name} (copy)”?`) ? 'copy' : '';
 }
 async function doSave(explicit) {
   const d = App.design;
   if (!d) return true;
+  if (!saveWanted(explicit, App.dirty, App.onBridge)) return true;   // an unedited design is written only by Save
   if (!Designs.ready()) {
     Designs.stash(d);
     if (explicit) Kit.notice('designsave', 'The bridge cannot store designs, so this one is kept only until the page is closed. Use Download design to keep it.' + dismissLink('designsave'));
     return false;
   }
-  if (!App.dirty && App.onBridge) return true;
   const rev = App.rev;
   try { await shrinkImages(d); } catch { /* an image that cannot be shrunk is stored as it is */ }
   // nothing is stored that the sanitiser would refuse when it is read back
@@ -1406,24 +1554,26 @@ async function doSave(explicit) {
   if (!chk.ok) { Kit.notice('designsave', esc(`This design cannot be stored: ${chk.why}.`) + dismissLink('designsave')); return false; }
   const bytes = utf8Len(JSON.stringify(d));
   if (bytes > DESIGN_ITEM_MAX) { Kit.notice('designsave', esc(tooLargeSentence(bytes)) + dismissLink('designsave')); return false; }
-  try { await Designs.save(d); }
+  const was = d.id;
+  try { await Designs.save(d, askConflict); }
   catch (e) {
     Kit.notice('designsave', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.') + ' The design is kept in this page. <button class="btn-link try-save">Try again</button>');
     return false;
   }
   Kit.notice('designsave', '');
-  if (App.design === d) { App.onBridge = true; if (App.rev === rev) App.dirty = false; updateUnsaved(); }
+  if (d.id !== was) moveRows(was, d.id);              // saved as a copy
+  else if (rowMap.has(d.id)) saveRows();             // its rows are kept now that it is stored
+  if (App.design === d) {
+    App.onBridge = true; if (App.rev === rev) App.dirty = false; updateUnsaved();
+    if (d.id !== was) { renderDesignSelect(); $('#designMenuName').textContent = d.name; Editor.refreshLabelTab(); }
+  }
   return true;
 }
-// before a print: write what changed, else count the print as a use. Printing goes ahead whatever the outcome.
-async function beforePrint() {
-  const d = App.design;
-  if (App.dirty || !App.onBridge) await saveDesign();
-  else if (Designs.ready()) { try { await Designs.touch(d.id); } catch { /* the index is repaired later */ } }
-}
+// Before a print: unsaved changes are written first; an unedited design is not. Resolves true when it was written.
+const beforePrint = () => (App.dirty ? saveDesign() : Promise.resolve(false));
 
-async function showDesign(d, { onBridge, dirty }) {
-  App.design = d; App.onBridge = onBridge; App.dirty = dirty; App.rev = 0; App.exported = false; App.activeRow = 0;
+async function showDesign(d, { onBridge, dirty, exported = false }) {
+  App.design = d; App.onBridge = onBridge; App.dirty = dirty; App.rev = 0; App.exported = exported; App.activeRow = 0;
   await ensureAssets(d);
   renderPrint(); Editor.load(d);
   updateUnsaved();
@@ -1436,40 +1586,46 @@ async function leaveCurrent() {
   if (!App.dirty) return true;
   return (await saveDesign()) || confirm('This design could not be saved. Switch anyway and lose its changes?');
 }
+const memExported = id => { const m = Designs.mem.get(id); return !!(m && m.exported); };
 async function openById(id) {
   if (App.design && id === App.design.id) return;
   if (!(await leaveCurrent())) { renderDesignSelect(); return; }
   let d;
-  try { d = await Designs.read(id); }
-  catch (e) { Designs.stale = true; Kit.notice('designs', esc(e.message) + dismissLink('designs')); renderDesignSelect(); return; }
-  await showDesign(d, { onBridge: Designs.ready(), dirty: false });
+  try { d = await serial(async () => { await Designs.refresh(); return Designs.open(id); }); }
+  catch (e) { Kit.notice('designs', esc(e.message) + dismissLink('designs')); renderDesignSelect(); return; }
+  await showDesign(d, { onBridge: Designs.ready(), dirty: false, exported: !Designs.ready() && memExported(id) });
 }
-// a design made here (new, copy, from a file): not stored until it is saved
+// a design made here (new, copy, from a file): not stored until it is changed or saved
 async function openNew(d) {
   if (!(await leaveCurrent())) return;
-  await showDesign(d, { onBridge: false, dirty: true });
+  await showDesign(d, { onBridge: false, dirty: false });
 }
 const newDesignId = () => makeDesignId(Designs.ids().concat(App.design ? [App.design.id] : []));
-// the most recently used design that fits the loaded label, else the starter (which is not stored)
+// The design chosen by pickFirst() for the loaded stock and the reading, else the starter (which is not stored). When the
+// chosen design cannot be read, a notice says so and the starter is shown.
 async function openFirst() {
   const pr = Kit.state.printer, len = pr && pr.length_dmm > 0 ? pr.length_dmm / 10 : null;
-  const id = Designs.index ? pickFirst(Designs.index, len) : null;
+  const id = Designs.index ? pickFirst(Designs.index, Kit.loadedStock(), len) : null;
   if (id) {
-    try { return await showDesign(await Designs.read(id), { onBridge: Designs.ready(), dirty: false }); }
-    catch { Designs.stale = true; }
+    try { return await showDesign(await Designs.open(id), { onBridge: Designs.ready(), dirty: false }); }
+    catch (e) {
+      const ent = Designs.index.find(x => x.id === id);
+      Kit.notice('designs', esc(`“${ent ? ent.name : id}” could not be opened. ${e && e.message ? e.message : 'The bridge did not answer.'} The starter design is shown instead.`) + dismissLink('designs'));
+    }
   }
   return showDesign(starterDesign(pr), { onBridge: false, dirty: false });
 }
 async function deleteDesign(id) {
   const e = Designs.entries().find(x => x.id === id);
   if (!confirm(`Delete “${e ? e.name : 'this design'}”${Designs.ready() ? ' from the bridge' : ''}? A downloaded file is not affected.`)) return;
-  try { await Designs.remove(id); }
+  try { await serial(() => Designs.remove(id)); }       // after any save of it that is still running
   catch (err) { Kit.notice('designs', 'Not deleted: ' + esc(err && err.message ? err.message : 'the bridge refused.') + dismissLink('designs')); return; }
+  forgetRows(id);
   if (App.design && App.design.id === id) {
-    const next = pickFirst(Designs.index || [], null);
+    const next = pickFirst(Designs.index || [], null, null);
     let d = null;
-    if (next) { try { d = await Designs.read(next); } catch { Designs.stale = true; } }
-    await showDesign(d || starterDesign(Kit.state.printer), { onBridge: !!d && Designs.ready(), dirty: false });
+    if (next) { try { d = await serial(() => Designs.open(next)); } catch { /* the starter instead */ } }
+    await showDesign(d || starterDesign(Kit.state.printer), { onBridge: !!d && Designs.ready(), dirty: false, exported: !!d && !Designs.ready() && memExported(next) });
   }
   if (!$('#designList').classList.contains('hidden')) openListView();
 }
@@ -1486,6 +1642,7 @@ async function downloadDesign() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   App.exported = true;
+  if (Designs.mem.has(d.id)) Designs.stash(d);        // with no store: the copy held in memory is now in a file too
 }
 function openDesignFile() { const f = $('#openFile'); f.value = ''; f.click(); }
 $('#openFile').addEventListener('change', async e => {
@@ -1509,7 +1666,7 @@ async function openListView() {
   drawListView();
   if (!Designs.ready()) return;
   try {
-    const r = await Designs.reconcile();
+    const r = await serial(() => Designs.reconcile());   // also writes this page's index changes that are waiting
     $('#dlUsage').textContent = `Bridge storage: ${kbText(r.free)} free of ${kbText(r.total)}.`;
   } catch (e) { $('#dlUsage').textContent = 'The list could not be checked: ' + (e && e.message ? e.message : 'the bridge did not answer.'); }
   drawListView();
@@ -1563,13 +1720,45 @@ $('#printerChip').addEventListener('click', () => {
 });
 
 /* ---------------- Print view ---------------- */
-// the rows to print are kept for the session, one list per design
-const rowStore = new Map();
+// ---------- print rows (page-designer/rows on the bridge) ----------
+// The values and quantities typed in Print, per design, kept between visits by the same rules as the page settings:
+// read after the kit is up, nothing saved until that read succeeded (a failed read is never written over), saved
+// PREF_SAVE_MS after the last change, and only for designs stored on the bridge. cleanRows() and rowsItem() hold the limits.
+const ROWS_ITEM = 'rows';
+const rowMap = new Map();      // design id -> { rows, used }
+let rowsLoaded = false, rowsLoading = false, rowsTimer = null;
 function getRows() {
-  const r = rowStore.get(App.design.id);
-  return Array.isArray(r) && r.length ? r : [{ v: {}, q: 1 }];
+  const r = App.design && rowMap.get(App.design.id);
+  return r && r.rows.length ? r.rows : [{ v: {}, q: 1 }];
 }
-function setRows(rows) { rowStore.set(App.design.id, rows); }
+function setRows(rows) { if (!App.design) return; rowMap.set(App.design.id, { rows: cleanRowList(rows), used: Date.now() }); saveRows(); }
+function forgetRows(id) { if (rowMap.delete(id)) saveRows(); }
+function moveRows(from, to) { const r = rowMap.get(from); if (r) { rowMap.delete(from); rowMap.set(to, r); saveRows(); } }
+function saveRows() {
+  if (!rowsLoaded || Kit.state.store !== 'ready') return;
+  if (rowsTimer) clearTimeout(rowsTimer);
+  rowsTimer = setTimeout(flushRows, PREF_SAVE_MS);
+}
+function flushRows() {
+  rowsTimer = null;
+  if (!rowsLoaded || Kit.state.store !== 'ready') return;
+  const stored = new Set(Designs.ids());
+  Kit.store.put(PREF_COLL, ROWS_ITEM, rowsItem(new Map([...rowMap].filter(([id]) => stored.has(id))))).then(() => Kit.notice('rowsave', ''),
+    e => Kit.notice('rowsave', 'Print rows not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')));
+}
+function loadRows() {
+  if (rowsLoaded || rowsLoading || Kit.state.store !== 'ready') return Promise.resolve();
+  rowsLoading = true;
+  return Kit.store.get(PREF_COLL, ROWS_ITEM).then(raw => {
+    for (const [id, e] of cleanRows(raw)) if (!rowMap.has(id)) rowMap.set(id, e);   // rows typed meanwhile are kept
+    rowsLoaded = true;
+    Kit.notice('rowread', '');
+    if (App.design && rowMap.has(App.design.id)) renderPrint();
+  }, () => {
+    Kit.notice('rowread', 'The saved print rows could not be read, so print rows are not saved. Use Check again to try once more.');
+  }).then(() => { rowsLoading = false; });
+}
+window.addEventListener('pagehide', () => { if (rowsTimer) { clearTimeout(rowsTimer); flushRows(); } });
 
 function renderDesignSelect() {
   const sel = $('#designSelect');
@@ -1651,7 +1840,7 @@ function refreshPrintGate(n) {
   line.className = 'stock-line' + (fit.ok ? '' : ' bad');
   if (Kit.state.stale) text += ' Not confirmed: the last read of the bridge failed.';
   line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button></span>`;
-  $('#nudgeNote').textContent = dotsPerMm(App.design.stock.dpi);
+  $('#nudgeNote').textContent = +trueDpmm(App.design.stock.dpi).toFixed(2);
   const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = printing || !n || !fit.ok;
 }
 function refreshPreview() {
@@ -1717,17 +1906,20 @@ $('#printBtn').addEventListener('click', async () => {
   try {
     const d = App.design;
     await ensureAssets(d);
-    await Kit.refresh({});                                         // a fresh reading right before the check
+    const saved = await beforePrint();                             // unsaved changes are stored first; printing goes ahead if that fails
+    await Kit.refresh({});                                         // then a fresh reading, right before the check
     const fit = checkFit(d);
     if (!fit.ok) return;                                           // blocked: the line above the button gives the reasons
     const stock = Kit.loadedStock();
     const off = Math.round((+(stock && stock.offsetMm) || 0) * trueDpmm(d.stock.dpi));
     const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off)).join('');   // one job for all the rows, as before
     const note = fit.checked ? '' : ' The stock could not be checked.';
-    await beforePrint();                                           // the design is stored first; printing goes ahead if that fails
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
-    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined, fresh: true });   // the page has just refreshed
+    // the page has just refreshed; when that read failed the kit asks again itself
+    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined, fresh: !Kit.state.stale });
     const text = (res.text || '').trim();
+    // a print counts as a use of a stored design, after the job and without holding it up
+    if (res.kind === 'sent' && !saved && App.design === d && App.onBridge && Designs.ready()) serial(() => Designs.touch(d.id)).catch(() => {});
     if (res.kind === 'sent') {
       const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
       showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> at ${t}. ${esc(text)}${note}</span>`);
@@ -1852,7 +2044,7 @@ const Editor = {
   },
 
   get d() { return App.design; },
-  get dpmm() { return dotsPerMm(this.d.stock.dpi); },
+  get dpmm() { return trueDpmm(this.d.stock.dpi); },     // the ruler, the snap grid, Shift-arrows and new elements: true mm
   el(id) { return this.d.elements.find(e => e.id === id); },
   selEls() { return this.sel.map(id => this.el(id)).filter(Boolean); },
 
@@ -2068,7 +2260,7 @@ const Editor = {
   place(p) {
     const g = this.dpmm;
     let x = Math.round(p.x), y = Math.round(p.y);
-    if (this.snap) { x = Math.round(x / g) * g; y = Math.round(y / g) * g; }
+    if (this.snap) { x = Math.round(Math.round(x / g) * g); y = Math.round(Math.round(y / g) * g); }
     const { W } = labelDots(this.d);
     let el;
     if (this.tool === 'text') {
@@ -2076,9 +2268,9 @@ const Editor = {
       const { asc, desc } = fontMetrics(el, this.d.stock.dpi);
       el.h = Math.round(asc + desc); el.w = Math.max(16, Math.round(this.inkWidth(el) + 2)); el.y = Math.round(y - el.h / 2);
     } else if (this.tool === 'line') {
-      el = { id: uid(), type: 'line', name: 'Line', x, y, w: Math.max(8, Math.min(10 * g, W - x)), h: 2, rot: 0, hidden: false, locked: false };
+      el = { id: uid(), type: 'line', name: 'Line', x, y, w: Math.max(8, Math.min(Math.round(10 * g), W - x)), h: 2, rot: 0, hidden: false, locked: false };
     } else if (this.tool === 'box') {
-      el = { id: uid(), type: 'box', name: 'Box', x, y, w: 8 * g, h: 6 * g, rot: 0, hidden: false, locked: false, stroke: 2, fill: false };
+      el = { id: uid(), type: 'box', name: 'Box', x, y, w: Math.round(8 * g), h: Math.round(6 * g), rot: 0, hidden: false, locked: false, stroke: 2, fill: false };
     }
     if (!el) return;
     el.name = this.uniqueName(el.name);
@@ -2144,8 +2336,14 @@ const Editor = {
     const { W, H } = labelDots(this.d);
     return { whole: [0, 0, W, H], left: [0, 0, W / 2, H], right: [W / 2, 0, W / 2, H], top: [0, 0, W, H / 2], bottom: [0, H / 2, W, H / 2] }[area] || [0, 0, W, H];
   },
+  // Resolves false when trimming or shrinking failed (a canvas the browser will not read, for one): the image is then
+  // placed in its box as it is, and the caller says it could not be fitted.
   async autoFit(el, { area = 'whole', marginMm = 1, trim = true, rotate = true, rect } = {}) {
-    if (trim) { const t = await this.trimmed(el); if (t) Object.assign(el, t); }
+    let ok = true;
+    if (trim) {
+      try { const t = await this.trimmed(el); if (t) { el.src = t.src; el.natW = t.natW; el.natH = t.natH; } }
+      catch { ok = false; }
+    }
     const [rx, ry, rw, rh] = rect || this.fitRect(area), m = marginMm * trueDpmm(this.d.stock.dpi);
     const ax = rx + m, ay = ry + m, aw = Math.max(1, rw - 2 * m), ah = Math.max(1, rh - 2 * m);
     const nw = el.natW, nh = el.natH;
@@ -2156,7 +2354,8 @@ const Editor = {
     const s = side ? s90 : s0, L = Math.max(1, Math.floor(nw * s)), A = Math.max(1, Math.floor(nh * s));
     el.w = side ? A : L; el.h = side ? L : A;
     el.x = Math.round(ax + (aw - el.w) / 2); el.y = Math.round(ay + (ah - el.h) / 2);
-    await shrinkImage(el);
+    try { await shrinkImage(el); } catch { ok = false; }
+    return ok;
   },
 
   /* ---------- rendering ---------- */
@@ -2295,7 +2494,7 @@ const Editor = {
   },
   duplicateSel() {
     const els = this.selEls(); if (!els.length) return;
-    const g = this.dpmm, copies = els.map(e => Object.assign(clone(e), { id: uid(), name: this.uniqueName(e.name), x: e.x + g, y: e.y + g, locked: false }));
+    const g = Math.round(this.dpmm), copies = els.map(e => Object.assign(clone(e), { id: uid(), name: this.uniqueName(e.name), x: e.x + g, y: e.y + g, locked: false }));
     this.d.elements.push(...copies); this.sel = copies.map(c => c.id);
     this.rebuild(); this.commit({ structure: true });
   },
@@ -2603,7 +2802,8 @@ Object.assign(Editor, {
       if (b.dataset.act === 'replace') { this.pendingImage = el.id; const f = $('#imageFile'); f.value = ''; f.click(); return; }
       if (b.dataset.act === 'autofit') {
         const a = Pref.fit;
-        await this.autoFit(el, { area: a.area, marginMm: a.margin, trim: a.trim, rotate: a.rotate, rect: a.area === 'box' ? [el.x, el.y, el.w, el.h] : null });
+        const fitted = await this.autoFit(el, { area: a.area, marginMm: a.margin, trim: a.trim, rotate: a.rotate, rect: a.area === 'box' ? [el.x, el.y, el.w, el.h] : null });
+        Kit.notice('imagefit', fitted ? '' : esc('The image could not be fitted automatically, so it is placed in its box as it is.') + dismissLink('imagefit'));
         this.commit();
       }
     });
@@ -2613,7 +2813,7 @@ Object.assign(Editor, {
   /* ---------- Label tab ---------- */
   // A design's size is the printable area. It can be linked to a stock preset (pitch/offset live on the preset)
   // or be a custom size. Editing width/length unlinks it unless the new size matches a preset.
-  currentPreset() { const st = this.d.stock, mm = designMm(this.d), p = st.presetId && Stocks.get(st.presetId); return p && Math.abs(p.wMm - mm.w) < 0.15 && Math.abs(p.lMm - mm.l) < 0.15 ? p : null; },
+  currentPreset() { const st = this.d.stock, p = st.presetId && Stocks.get(st.presetId); return p && mmToDots(p.wMm, st.dpi) === st.W && mmToDots(p.lMm, st.dpi) === st.H ? p : null; },
   refreshLabelTab() {
     const d = this.d, { W, H } = labelDots(d), p = this.currentPreset();
     $('#stockPreset').innerHTML = Stocks.list().map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${+st.wMm} × ${+st.lMm} mm</option>`).join('') + '<option value="">Custom size (not a preset)</option>';
@@ -2632,7 +2832,7 @@ Object.assign(Editor, {
   wireLabelTab() {
     const relayout = () => { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); };
     // the size is typed in mm and kept in dots, from the true pitch; an unchanged side keeps its dots
-    const setSize = (w, l) => { const st = this.d.stock; if (w) st.W = mmToDots(w, st.dpi); if (l) st.H = mmToDots(l, st.dpi); const mm = designMm(this.d), m = Stocks.match(mm.w, mm.l); st.presetId = m ? m.id : null; relayout(); };
+    const setSize = (w, l) => { const st = this.d.stock; if (w) st.W = clampDots(mmToDots(w, st.dpi)); if (l) st.H = clampDots(mmToDots(l, st.dpi)); const m = Stocks.match(st.W, st.H, st.dpi); st.presetId = m ? m.id : null; relayout(); };
     $('#stockPreset').addEventListener('change', e => {
       const p = Stocks.get(e.target.value);
       if (!p) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); this.refreshLabelTab(); return; }
@@ -2648,7 +2848,7 @@ Object.assign(Editor, {
     });
     presetField('#stockPitch', 'pitchMm'); presetField('#stockOffset', 'offsetMm');
     $('#presetSaveNew').addEventListener('click', () => {
-      const st = this.d.stock, mm = designMm(this.d), wMm = +mmText(mm.w), lMm = +mmText(mm.l), name = prompt(`Name for a ${wMm} × ${lMm} mm stock preset:`, 'New stock'); if (!name) return;
+      const st = this.d.stock, mm = designMm(this.d), wMm = +mm.w.toFixed(2), lMm = +mm.l.toFixed(2), name = prompt(`Name for a ${mmText(wMm)} × ${mmText(lMm)} mm stock preset:`, 'New stock'); if (!name) return;
       const pitch = parseFloat(prompt('Tag pitch, gap to gap including any tail (mm). Leave blank if the whole tag is printable:', '') || '') || 0;
       const p = { id: 's-' + uid(), name: name.trim(), wMm, lMm, pitchMm: pitch > lMm ? pitch : 0, offsetMm: 0 };
       Stocks.save(p); st.presetId = p.id; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
@@ -2771,15 +2971,19 @@ Object.assign(Editor, {
       try {
         const info = await this.loadImageFile(file);
         const target = this.pendingImage && this.pendingImage !== 'new' ? this.el(this.pendingImage) : null;
+        let fitted;
         if (target) {
           const box = [target.x, target.y, target.w, target.h];
-          Object.assign(target, info); await this.autoFit(target, { rect: box, marginMm: 0, trim: true, rotate: true });
+          target.src = info.src; target.natW = info.natW; target.natH = info.natH; target.fileName = info.fileName;
+          fitted = await this.autoFit(target, { rect: box, marginMm: 0, trim: true, rotate: true });
         } else {
-          const el = { id: uid(), type: 'image', name: this.uniqueName('Image'), x: 0, y: 0, w: 1, h: 1, rot: 0, hidden: false, locked: false, threshold: 50, invert: false, keepAspect: true, ...info };
+          const el = { id: uid(), type: 'image', name: this.uniqueName('Image'), x: 0, y: 0, w: 1, h: 1, rot: 0, hidden: false, locked: false,
+                       fx: 0, fy: 0, threshold: 50, invert: false, keepAspect: true, src: info.src, natW: info.natW, natH: info.natH, fileName: info.fileName };
           const a = Pref.fit;
-          await this.autoFit(el, { area: a.area === 'box' ? 'whole' : a.area, marginMm: a.margin, trim: true, rotate: a.rotate });
+          fitted = await this.autoFit(el, { area: a.area === 'box' ? 'whole' : a.area, marginMm: a.margin, trim: true, rotate: a.rotate });
           this.d.elements.push(el); this.sel = [el.id]; this.rebuild();
         }
+        Kit.notice('imagefit', fitted ? '' : esc(`${file.name} could not be fitted automatically, so it is placed in its box as it is.`) + dismissLink('imagefit'));
         this.commit({ structure: true });
       } catch (err) { alert(`Couldn't use that image: ${err.message}`); }
       this.pendingImage = null;
@@ -2809,7 +3013,7 @@ Object.assign(Editor, {
       if (k.startsWith('Arrow')) {
         e.preventDefault();
         if (this.g) return;                                    // not while a drag is in progress: its release would overwrite the nudge
-        const s = e.shiftKey ? this.dpmm : e.altKey ? 10 : 1;
+        const s = e.shiftKey ? Math.round(this.dpmm) : e.altKey ? 10 : 1;
         this.nudge(k === 'ArrowLeft' ? -s : k === 'ArrowRight' ? s : 0, k === 'ArrowUp' ? -s : k === 'ArrowDown' ? s : 0); return;
       }
       const tools = { v: 'select', t: 'text', i: 'image', l: 'line', b: 'box' };
@@ -2835,6 +3039,8 @@ function encodeCanvas(c) {
   const jpg = c.toDataURL('image/jpeg', IMG_JPEG_Q);
   return jpg.length < png.length ? jpg : png;
 }
+// An image already within IMG_SS samples per dot of its box is kept as it is, never encoded again (which can make it
+// larger in bytes, or move its greys across the threshold); only one over the limit is drawn again, smaller.
 async function shrinkImage(el) {
   if (el.type !== 'image' || !el.src) return;
   const { L, A } = imageBox(el), t = imageTarget(el.natW, el.natH, L, A, IMG_SS);
@@ -2856,10 +3062,10 @@ function applyPrefs() { Editor.applyPrefs(); syncSettingInputs(); }
 function onKitChange() {
   renderPrinterFacts();
   if (App.design) refreshPrintGate(labelCount());
-  loadPrefs();
+  loadPrefs(); loadRows();
   if (App.design && Designs.index === null && Designs.ready() && !retryingDesigns) {     // the list could not be read at the start
     retryingDesigns = true;
-    Designs.init().then(() => { if (Designs.index) Kit.notice('designs', ''); }).then(() => { retryingDesigns = false; });
+    serial(() => Designs.init()).then(() => { if (Designs.index) Kit.notice('designs', ''); }).then(() => { retryingDesigns = false; });
   }
   if (kitWaiter) { const w = kitWaiter; kitWaiter = null; w(); }
 }
@@ -2874,7 +3080,7 @@ const nextKitChange = () => new Promise(res => { kitWaiter = res; });
   // Wait for the reading when the bridge is still reading the printer, so the design chosen and the starter's size
   // come from it. The kit's own re-ask ends the wait; the page has no timer for it.
   if (Kit.state.refreshing && !Kit.state.printer) await nextKitChange();
-  await Promise.all([loadPrefs(), Designs.init()]);
+  await Promise.all([loadPrefs(), loadRows(), serial(() => Designs.init())]);
   if (Designs.error) Kit.notice('designs', 'The saved designs could not be read: ' + esc(Designs.error) + ' Use Check again to try once more.');
   await openFirst();
   setView('print');

@@ -14,9 +14,11 @@ const Geom = vm.runInNewContext("'use strict';\n" + block[1] + '\nGeom;', {});
 const dblock = page.match(/\/\* designs:begin \*\/([\s\S]*?)\/\* designs:end \*\//);
 assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
 const ctx = vm.createContext({});
-const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, dotsPerMm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
+const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
-  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
+  applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem,
+  ROWS_MAX, ROWS_DESIGNS_MAX, ROW_VALUE_MAX, ROW_QTY_MAX,
+  utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
 const CtxObject = vm.runInContext('Object', ctx);
 // objects made in the other context have its prototypes, so compare plain copies
@@ -185,13 +187,33 @@ test('a file from the stand-alone page gets its dots by the nominal rule, once',
   assert.equal(D.parseDesignFile(oldFile({ wMm: 24, lMm: 27 })).design.stock.wMm, undefined);
 });
 
-test('millimetres come from dots at the true pitch', () => {
-  // 216 dots at 203 dpi: 216 * 25.4 / 203 = 27.0266 mm; 24 mm at 203 dpi is 24 * 203 / 25.4 = 191.8 -> 192 dots
-  assert.ok(Math.abs(D.dotsToMm(216, 203) - 27.0266) < 0.001);
-  assert.equal(D.mmToDots(24, 203), 192);
-  // 24 mm at 300 dpi is 24 * 300 / 25.4 = 283.46 -> 283 dots, not the nominal 288
+test('millimetres come from dots at the bridge\'s true pitch', () => {
+  // the bridge's zpl_true_dpmm(): a 203 dpi head is exactly 8 dots/mm; 300 dpi is 300 / 25.4 = 11.811 dots/mm
+  assert.equal(D.trueDpmm(203), 8);
+  assert.equal(D.trueDpmm(300), 300 / 25.4);
+  // 192 x 216 dots at 203 dpi is exactly 192 / 8 = 24.0 by 216 / 8 = 27.0 mm
+  assert.equal(D.dotsToMm(192, 203), 24); assert.equal(D.dotsToMm(216, 203), 27);
+  // 709 x 472 dots at 300 dpi: 709 / 11.811 = 60.03 mm, 472 / 11.811 = 39.96 mm
+  assert.equal(D.dotsToMm(709, 300).toFixed(2), '60.03'); assert.equal(D.dotsToMm(472, 300).toFixed(2), '39.96');
+  // a typed 100 mm: 100 * 8 = 800 dots at 203 dpi; 100 * 11.811 = 1181.1 -> 1181 at 300 dpi
+  assert.equal(D.mmToDots(100, 203), 800); assert.equal(D.mmToDots(100, 300), 1181);
+  // 24 mm at 300 dpi is 24 * 11.811 = 283.46 -> 283 dots; only a file without dots uses the nominal 12, giving 288
   assert.equal(D.mmToDots(24, 300), 283);
-  assert.equal(D.nominalDots(24, 300), 288);
+  assert.equal(D.nominalDots(24, 300), 288); assert.equal(D.nominalDpmm(300), 12); assert.equal(D.nominalDpmm(203), 8);
+});
+
+test('an old 300 dpi file sized by the nominal rule is shown and checked as it would print', () => {
+  // nominal 60 mm at 300 dpi = 60 * 12 = 720 dots; 720 / 11.811 = 60.96 mm, within 1.0 mm of a 60 mm label: it passes
+  const d60 = D.parseDesignFile(JSON.stringify({ stock: { wMm: 60, lMm: 40, dpi: 300 }, elements: [] })).design;
+  assert.equal(d60.stock.W, 720);
+  assert.equal(D.dotsToMm(720, 300).toFixed(2), '60.96');
+  assert.equal(D.fitCheck(d60, reading(300, 709, 472), null).ok, true);
+  // nominal 100 mm = 1200 dots = 101.6 mm: 1.6 mm over a 100 mm label (1181 dots), so it is refused
+  const d100 = D.parseDesignFile(JSON.stringify({ stock: { wMm: 100, lMm: 40, dpi: 300 }, elements: [] })).design;
+  assert.equal(d100.stock.W, 1200);
+  const r = D.fitCheck(d100, reading(300, 1181, 472), null);
+  assert.equal(r.ok, false);
+  assert.equal(r.why[0], 'The design is 101.6 mm wide but the label in the printer prints 100.0 mm.');
 });
 
 test('a new design takes the printer\'s own dots, and the starter rule when there is no reading', () => {
@@ -199,8 +221,8 @@ test('a new design takes the printer\'s own dots, and the starter rule when ther
   same(D.newStock({ dpmm: 8, width_dots: 832, length_dots: 1200 }), { W: 832, H: 1200, dpi: 203, feed: 'normal' });
   // no reading: 50 x 25 mm at 8 dots/mm = 400 x 200
   same(D.newStock(null), { W: 400, H: 200, dpi: 203, feed: 'normal' });
-  // dpmm 12 with no dots: 300 dpi, 50 x 25 mm at 12 dots/mm = 600 x 300
-  same(D.newStock({ dpmm: 12, width_dots: 0, length_dots: 0 }), { W: 600, H: 300, dpi: 300, feed: 'normal' });
+  // dpmm 12 with no dots: 300 dpi, 50 x 25 mm at the true 11.811 dots/mm = 590.55 -> 591 by 295.28 -> 295
+  same(D.newStock({ dpmm: 12, width_dots: 0, length_dots: 0 }), { W: 591, H: 295, dpi: 300, feed: 'normal' });
   // an unsupported resolution is not read as a size: the starter rule at 203 dpi
   same(D.newStock({ dpmm: 24, width_dots: 1000, length_dots: 500 }), { W: 400, H: 200, dpi: 203, feed: 'normal' });
 });
@@ -273,31 +295,111 @@ test('the index: cleaning, comparing with the listing, rebuilding', () => {
   assert.equal(D.cleanIndex({}), null);
   assert.equal(D.cleanIndex(null), null);
   // bad dpi, the reserved id, a repeated id, no dots and a bad name are handled entry by entry
-  const c = D.cleanIndex([e('a'), e('b', { dpi: 150 }), e('index'), e('a'), e('c', { W: 0 }), e('d', { name: 5, lastUsed: -3 })]);
+  const c = D.cleanIndex([e('a'), e('b', { dpi: 150 }), e('index'), e('a'), e('c', { W: 0 }), e('d', { name: 5, lastUsed: -3, presetId: { x: 1 } })]);
   same(c.map(x => x.id), ['a', 'd']);
-  assert.equal(c[1].name, 'Untitled'); assert.equal(c[1].lastUsed, 0);
+  assert.equal(c[1].name, 'Untitled'); assert.equal(c[1].lastUsed, 0); assert.equal(c[1].presetId, null);
   // index a, b; the bridge lists b, c
   const m = D.indexMismatch(['b', 'c'], [e('a'), e('b')]);
   same(m, { same: false, missing: ['c'], gone: ['a'] });
   assert.equal(D.indexMismatch(['b', 'a'], [e('a'), e('b')]).same, true);
-  // rebuilt: a is dropped, b stays, c is added from its body; d is missing but unreadable and so left out
-  const found = new Map([['c', e('c', { lastUsed: 0 })]]);
-  same(D.mergeIndex([e('a'), e('b')], ['b', 'c', 'd'], found).map(x => x.id), ['b', 'c']);
-  // the entry of a design
-  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300 } }, 7), { id: 'x', name: 'N', dpi: 300, W: 10, H: 20, lastUsed: 7 });
+  // the entry of a design, with the stock preset it was drawn for
+  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300, presetId: 'tag' } }, 7), { id: 'x', name: 'N', dpi: 300, W: 10, H: 20, presetId: 'tag', lastUsed: 7 });
+  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300 } }, 7).presetId, null);
 });
 
 test('which design opens first', () => {
-  const e = (id, dpi, H, lastUsed) => ({ id, name: id, dpi, W: 100, H, lastUsed });
-  // A: 216 dots at 203 dpi = 27.03 mm; B: 300 dots at 300 dpi = 25.4 mm; C: 200 dots at 203 dpi = 25.02 mm
+  const e = (id, dpi, H, lastUsed, presetId = null) => ({ id, name: id, dpi, W: 100, H, presetId, lastUsed });
+  // the owner's price tag: 216 dots at 203 dpi = 216 / 8 = 27.0 mm printable, on a tag 60.6 mm gap to gap.
+  // The printer reports 60.6 mm, which no design's length is near; the loaded stock's printable 27 mm finds it.
+  const P = e('P', 203, 216, 5), X = e('X', 203, 480, 9);                // X: 480 / 8 = 60.0 mm, used more recently
+  const tag = { id: 'tag', name: 'Price tag', wMm: 24, lMm: 27, pitchMm: 60.6 };
+  assert.equal(D.pickFirst([P], tag, 60.6), 'P');                       // branch 2: within 2 mm of the stock's 27 mm
+  assert.equal(D.pickFirst([P], null, 60.6), null);                     // without the stock: 60.6 is 33.6 mm from 27, the starter
+  // branch 1: a design drawn for the loaded stock wins over a more recent one of a nearer length
+  const Q = e('Q', 203, 400, 1, 'tag');                                 // 400 / 8 = 50 mm, nowhere near, but drawn for 'tag'
+  assert.equal(D.pickFirst([P, X, Q], tag, 60.6), 'Q');
+  // branch 2 before branch 3: P (27 mm, the stock) is chosen over X (60.0 mm, the reported length), though X is newer
+  assert.equal(D.pickFirst([P, X], tag, 60.6), 'P');
+  // branch 3: no stock loaded, so the reported length decides: X at 60.0 mm is 0.6 mm from 60.6
+  assert.equal(D.pickFirst([P, X], null, 60.6), 'X');
+  // a stock whose printable length is not a number is passed over to branch 3
+  assert.equal(D.pickFirst([P, X], { id: 'other', lMm: '27' }, 60.6), 'X');
+  // within 2 mm, by most recent use: A 216 / 8 = 27.0 mm; B 300 / 11.811 = 25.40 mm; C 200 / 8 = 25.0 mm
   const idx = [e('A', 203, 216, 5), e('B', 300, 300, 9), e('C', 203, 200, 7)];
-  assert.equal(D.pickFirst(idx, 26), 'B');          // all within 2 mm: the most recently used
-  assert.equal(D.pickFirst(idx, 28.9), 'A');        // only A is within 2 mm (1.87)
-  assert.equal(D.pickFirst(idx, 29.5), null);       // A is 2.47 away, B 4.1, C 4.48: the starter
-  assert.equal(D.pickFirst(idx, 40), null);
-  assert.equal(D.pickFirst(idx, null), 'B');        // no reading: the most recently used
-  assert.equal(D.pickFirst([], 26), null);
-  assert.equal(D.pickFirst([], null), null);
+  assert.equal(D.pickFirst(idx, null, 26), 'B');                        // all within 2 mm: the most recently used
+  assert.equal(D.pickFirst(idx, null, 28.9), 'A');                      // only A: 28.9 - 27.0 = 1.9
+  assert.equal(D.pickFirst(idx, null, 29.1), null);                     // A is 2.1 away: with a reading, the starter
+  // branch 4: no reading, the most recently used; nothing stored, the starter
+  assert.equal(D.pickFirst(idx, null, null), 'B');
+  assert.equal(D.pickFirst([], null, null), null);
+  assert.equal(D.pickFirst([], tag, 60.6), null);
+  // equal lastUsed: the index's own order
+  assert.equal(D.pickFirst([e('M', 203, 216, 4), e('N', 203, 216, 4)], null, null), 'M');
+});
+
+test('the index: this page\'s changes merged into the stored one by id', () => {
+  const e = (id, lastUsed, more = {}) => ({ id, name: id, dpi: 203, W: 100, H: 100, presetId: null, lastUsed, ...more });
+  // another tab stored b; this page saved a: both are kept
+  same(D.applyIndexChanges([e('b', 5)], new Map([['a', e('a', 9)]])).map(x => x.id), ['b', 'a']);
+  // the same id: the newer lastUsed wins, whichever side has it
+  same(D.applyIndexChanges([e('a', 5, { name: 'old' })], new Map([['a', e('a', 9, { name: 'new' })]]))[0].name, 'new');
+  same(D.applyIndexChanges([e('a', 12, { name: 'theirs' })], new Map([['a', e('a', 9, { name: 'mine' })]]))[0].name, 'theirs');
+  // a deletion removes the entry and keeps the rest
+  same(D.applyIndexChanges([e('a', 5), e('b', 6)], new Map([['a', null]])).map(x => x.id), ['b']);
+  same(D.applyIndexChanges([], new Map([['a', null]])), []);
+  // the stored array is not changed in place
+  const st = [e('a', 1)]; D.applyIndexChanges(st, new Map([['a', null]])); assert.equal(st.length, 1);
+});
+
+test('the index: rebuilt against the listing, keeping what is known', () => {
+  const e = (id, lastUsed, more = {}) => ({ id, name: id, dpi: 203, W: 100, H: 100, presetId: null, lastUsed, ...more });
+  // index a, b; the bridge lists b, c, d, f. a has no body and goes. c's body was read and is new to the page: time 0.
+  // d's body was read and the page knew it at 42 (an index lost after a read): 42 is kept. f's body could not be read
+  // but the page knows it: kept as it was. g is listed, unreadable and unknown: left out until a later rebuild.
+  const found = new Map([['c', e('c', 0, { name: 'C body' })], ['d', e('d', 0, { name: 'D body' })]]);
+  const known = new Map([['d', e('d', 42)], ['f', e('f', 17, { name: 'F known' })]]);
+  const r = D.rebuildIndex([e('a', 3), e('b', 8)], ['b', 'c', 'd', 'f', 'g'], found, known);
+  same(r.map(x => [x.id, x.name, x.lastUsed]), [['b', 'b', 8], ['c', 'C body', 0], ['d', 'D body', 42], ['f', 'F known', 17]]);
+});
+
+test('a design changed on another device, and what a save writes', () => {
+  const st = [{ id: 'a', lastUsed: 100 }];
+  assert.equal(D.editConflict(st, 'a', 90), true);       // stored at 100, loaded at 90: changed since
+  assert.equal(D.editConflict(st, 'a', 100), false);
+  assert.equal(D.editConflict(st, 'a', 120), false);
+  assert.equal(D.editConflict(st, 'a', undefined), false); // made on this page: nothing to compare
+  assert.equal(D.editConflict(st, 'b', 1), false);        // not stored
+  // explicit Save writes anything not yet stored; the other triggers only unsaved changes
+  assert.equal(D.saveWanted(true, false, false), true);   // Save on an unedited starter: written
+  assert.equal(D.saveWanted(true, false, true), false);   // nothing to write
+  assert.equal(D.saveWanted(true, true, true), true);
+  assert.equal(D.saveWanted(false, false, false), false); // leaving the editor or printing an unedited starter: not written
+  assert.equal(D.saveWanted(false, false, true), false);
+  assert.equal(D.saveWanted(false, true, false), true);   // an edited starter: written
+  assert.equal(D.saveWanted(false, true, true), true);
+});
+
+test('print rows kept on the bridge are rebuilt from known keys, within their limits', () => {
+  assert.equal(D.ROWS_MAX, 100); assert.equal(D.ROWS_DESIGNS_MAX, 20); assert.equal(D.ROW_VALUE_MAX, 200); assert.equal(D.ROW_QTY_MAX, 9999);
+  // a row keeps text values for proper variable names and a whole quantity from 1 to 9999
+  same(D.cleanRowList([{ v: { PRICE: '9.50', bad: 'x', 'A B': 'y', N: 5 }, q: 3, extra: 1 }, { v: [], q: 0 }, { q: 12.5 }, 'x', null, { v: {}, q: 10000 }]),
+    [{ v: { PRICE: '9.50' }, q: 3 }, { v: {}, q: 1 }, { v: {}, q: 1 }, { v: {}, q: 1 }]);
+  assert.equal(D.cleanRowList([{ v: { A: 'x'.repeat(500) }, q: 1 }])[0].v.A.length, 200);
+  assert.equal(D.cleanRowList(new Array(150).fill({ v: {}, q: 1 })).length, 100);
+  same(D.cleanRowList('nope'), []);
+  // the item: design ids checked, __proto__ ignored, the 20 most recently used kept
+  const raw = JSON.parse('{"__proto__": {"rows": [{"v": {"A": "x"}, "q": 1}], "used": 99}, "index": {"rows": [], "used": 1}, "d-a": {"rows": [{"v": {"A": "1"}, "q": 2}], "used": 5}}');
+  const m = D.cleanRows(raw);
+  same([...m.keys()], ['d-a']);
+  same(m.get('d-a'), { rows: [{ v: { A: '1' }, q: 2 }], used: 5 });
+  const many = {}; for (let i = 0; i < 25; i++) many['d-' + i] = { rows: [], used: i };
+  same([...D.cleanRows(many).keys()].slice(0, 2), ['d-24', 'd-23']);
+  assert.equal(D.cleanRows(many).size, 20);
+  same(D.cleanRows(null).size, 0);
+  // stored item: an object keyed by design id, the least recently used dropped when it would not fit in 256 KB
+  const big = new Map([['d-new', { rows: [{ v: { A: 'x'.repeat(200) }, q: 1 }], used: 2 }], ['d-old', { rows: new Array(100).fill({ v: Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['V' + i, 'y'.repeat(200)])), q: 1 }), used: 1 }]]);
+  same(Object.keys(D.rowsItem(big)), ['d-new']);
+  same(D.rowsItem(new Map([['d-a', { rows: [], used: 3 }]])), { 'd-a': { rows: [], used: 3 } });
 });
 
 test('the size an image is stored at', () => {
@@ -332,39 +434,44 @@ test('stored page settings are taken field by field', () => {
 
 
 // ---------------- fit before printing, judged in millimetres ----------------
-// a printer reading as the page builds it: label size in dots over the true pitch
-const reading = (dpi, wDots, lDots) => { const p = dpi / 25.4; return { dpmm: dpi === 300 ? 12 : 8, dpi, wMm: wDots / p, lMm: lDots / p }; };
+// a printer reading as the page builds it: label size in dots over the bridge's true_dpmm (8 at 203 dpi, 300 / 25.4 at 300)
+function reading(dpi, wDots, lDots) { const p = dpi === 300 ? 300 / 25.4 : 8; return { dpmm: dpi === 300 ? 12 : 8, dpi, wMm: wDots / p, lMm: lDots / p }; }
 const design = (dpi, W, H) => ({ stock: { W, H, dpi } });
 
 test('fit: 60 x 40 mm at 300 dpi passes on a 60 x 40 mm label read as 709 x 472', () => {
-  // design 720 x 480 dots is 720 / 12 = 60 by 480 / 12 = 40 mm; the label is 709 / 11.811 = 60.03 by 472 / 11.811 = 39.96 mm
+  // design 720 x 480 dots (an old 60 x 40 mm file) is 720 / 11.811 = 60.96 by 480 / 11.811 = 40.64 mm; the label is
+  // 709 / 11.811 = 60.03 by 472 / 11.811 = 39.96 mm: 0.93 and 0.68 mm over, inside 1.0
   const r = D.fitCheck(design(300, 720, 480), reading(300, 709, 472), null);
   assert.equal(r.ok, true); assert.equal(r.checked, true);
-  // a design sized from that reading (709 x 472 dots) is 709 / 12 = 59.08 by 39.33 nominal mm: smaller, so it passes
+  // a design sized from that reading (709 x 472 dots) is the label's own size
   assert.equal(D.fitCheck(design(300, 709, 472), reading(300, 709, 472), null).ok, true);
 });
 
 test('fit: the old file 192 x 216 at 203 dpi passes on its label at 203 dpi', () => {
-  // 192 / 8 = 24 and 216 / 8 = 27 nominal mm; a 24 x 27 mm label read as 191 x 215 dots is 23.9 x 26.9 mm: 0.1 over, inside 1.0
+  // 192 / 8 = 24.0 and 216 / 8 = 27.0 mm; a label read as 191 x 215 dots is 23.875 x 26.875 mm: 0.125 over, inside 1.0
   assert.equal(D.fitCheck(design(203, 192, 216), reading(203, 191, 215), null).ok, true);
 });
 
 test('fit: 60 mm long on a 27 mm label is refused and the sentence names both', () => {
-  // 480 / 8 = 60 mm; the label is 216 / 7.992 = 27.03 mm
+  // 480 / 8 = 60.0 mm; the label is 216 / 8 = 27.0 mm
   const r = D.fitCheck(design(203, 200, 480), reading(203, 400, 216), null);
   assert.equal(r.ok, false);
   assert.equal(r.why.length, 1);
   assert.equal(r.why[0], 'The design is 60.0 mm long but the label in the printer is 27.0 mm long.');
 });
 
-test('fit: 1.0 mm over passes, 1.1 mm over is refused', () => {
-  // label 240 x 240 dots at 300 dpi read with a pitch of exactly 12 (20 mm): 252 / 12 = 21.0 is 1.0 over, 253 / 12 = 21.08 is over by more
-  const lab = { dpmm: 12, dpi: 300, wMm: 20, lMm: 20 };
-  assert.equal(D.fitCheck(design(300, 252, 240), lab, null).ok, true);
-  assert.equal(D.fitCheck(design(300, 240, 252), lab, null).ok, true);
-  const over = D.fitCheck(design(300, 253, 240), lab, null);
+test('fit: 1.0 mm over passes, more is refused', () => {
+  // a 20 x 20 mm label at 203 dpi (160 x 160 dots): 168 / 8 = 21.0 mm is 1.0 over; 169 / 8 = 21.125 mm is 1.125 over
+  const lab = reading(203, 160, 160);
+  assert.equal(D.fitCheck(design(203, 168, 160), lab, null).ok, true);
+  assert.equal(D.fitCheck(design(203, 160, 168), lab, null).ok, true);
+  const over = D.fitCheck(design(203, 169, 160), lab, null);
   assert.equal(over.ok, false);
   assert.equal(over.why[0], 'The design is 21.1 mm wide but the label in the printer prints 20.0 mm.');
+  // at 300 dpi 1.0 mm is 11.811 dots: on 236 dots (236 / 11.811 = 19.981 mm), 247 dots (20.913 mm, 0.93 over) passes and
+  // 248 dots (20.997 mm, 12 dots = 1.016 mm over) is refused
+  assert.equal(D.fitCheck(design(300, 247, 236), reading(300, 236, 236), null).ok, true);
+  assert.equal(D.fitCheck(design(300, 248, 236), reading(300, 236, 236), null).ok, false);
   assert.equal(D.FIT_TOL_MM, 1.0);
 });
 
@@ -382,8 +489,10 @@ test('fit: the loaded stock\'s printable size counts, and is named', () => {
   assert.equal(r.why[0], 'The design is 40.0 mm long but the loaded stock is 27.0 mm long.');
   // with no preset the reading alone decides
   assert.equal(D.fitCheck(design(203, 200, 320), lab, null).ok, true);
-  // a stock without a printable size is ignored
+  // a stock without a printable size, or with sizes that are not positive finite numbers, is ignored
   assert.equal(D.fitCheck(design(203, 200, 320), lab, { name: 'x' }).ok, true);
+  for (const bad of [{ wMm: '50', lMm: '27' }, { wMm: 50, lMm: -27 }, { wMm: 50, lMm: NaN }, { wMm: Infinity, lMm: 27 }, { wMm: 50, lMm: 0 }])
+    assert.equal(D.fitCheck(design(203, 200, 320), lab, bad).ok, true, JSON.stringify(bad));
 });
 
 test('fit: resolution first, then no reading', () => {
@@ -441,7 +550,7 @@ test('sanitiser: __proto__ in a file changes no prototype and adds nothing', () 
   assert.equal(({}).polluted, undefined);
   // the index and the stored settings are rebuilt the same way
   const idx = D.cleanIndex(JSON.parse('[{"id": "d-a", "name": "A", "dpi": 203, "W": 10, "H": 10, "lastUsed": 1, "__proto__": {"polluted": 1}, "x": 1}]'));
-  same(idx, [{ id: 'd-a', name: 'A', dpi: 203, W: 10, H: 10, lastUsed: 1 }]);
+  same(idx, [{ id: 'd-a', name: 'A', dpi: 203, W: 10, H: 10, presetId: null, lastUsed: 1 }]);
   assert.equal(idx[0].polluted, undefined);
   const prefs = D.cleanPrefs(JSON.parse('{"__proto__": {"grid": false}, "fit": {"__proto__": {"trim": false}}}'));
   assert.equal(prefs.grid, true); assert.equal(prefs.fit.trim, true);

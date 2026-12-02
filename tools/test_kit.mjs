@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs } = require('../firmware/main/pages/kit.js');
+const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
 
@@ -267,6 +267,11 @@ test('Kit.print: the limit grows with the job, 120 s plus 1.5 s per KB', async (
   eq(printLimitMs(1024), 121500);
   eq(printLimitMs(1025), 123000);       // a part KB counts as a whole one
   eq(printLimitMs(100 * 1024), 270000);
+  // never past 10 minutes: 320 KB is 120000 + 320 * 1500 = 600000 exactly; 321 KB and 1 MB are held at 600000
+  eq(KIT_PRINT_MAX_MS, 600000);
+  eq(printLimitMs(320 * 1024), 600000);
+  eq(printLimitMs(321 * 1024), 600000);
+  eq(printLimitMs(1024 * 1024), 600000);
   const r = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
   await r.kit.init({ slug: 'cable' });
   r.timers.length = 0;

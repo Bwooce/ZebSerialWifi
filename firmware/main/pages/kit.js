@@ -9,6 +9,7 @@ const KIT_FETCH_MS = 8000;        /* ordinary request */
 const KIT_FORCE_MS = 20000;       /* forced ^HH re-read */
 const KIT_PRINT_MS = 120000;      /* print job: the base of its limit, as the bridge's own */
 const KIT_PRINT_KB_MS = 1500;     /* added to a print job's limit for each KB of its body (serial speed) */
+const KIT_PRINT_MAX_MS = 600000;  /* a print job's limit is never longer than 10 minutes */
 const KIT_RECHECK_MS = 3000;      /* one re-ask when the bridge was still reading the printer */
 const KIT_STATUS_FRESH_MS = 5000; /* a printer state older than this does not stop a print */
 const STOCK_MATCH_MM = 2;         /* a preset matches a reading within this many mm */
@@ -110,7 +111,7 @@ function printBlock(status) {
   return '';
 }
 
-const printLimitMs = (bytes) => KIT_PRINT_MS + Math.ceil(bytes / 1024) * KIT_PRINT_KB_MS;
+const printLimitMs = (bytes) => Math.min(KIT_PRINT_MAX_MS, KIT_PRINT_MS + Math.ceil(bytes / 1024) * KIT_PRINT_KB_MS);
 
 /* env: fetch, setTimeout, clearTimeout, and (browser only) document and window. Tests pass stubs. */
 function createKit(env) {
@@ -422,7 +423,7 @@ function createKit(env) {
    * 'sent' (2xx), 'refused' (the bridge answered with an error status), 'blocked' (not sent: a fresh printer state of
    * head open, labels out or paused, unless o.force is set), 'timeout' (the bridge did not answer in time: the job may
    * still be printing) or 'unreachable' (no connection). The limit grows with the job: KIT_PRINT_MS plus KIT_PRINT_KB_MS
-   * per KB. o.fresh says the caller has just refreshed, so the kit does not ask again.
+   * per KB, at most KIT_PRINT_MAX_MS. o.fresh says the caller has just refreshed, so the kit does not ask again.
    */
   Kit.print = function (zpl, o) {
     o = o || {};
@@ -486,7 +487,7 @@ function createKit(env) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock,
-    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, printLimitMs };
+    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   root.Kit = createKit({
