@@ -6,6 +6,7 @@
 #include <string.h>
 #include "bridge.h"
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_system.h"
@@ -498,6 +499,7 @@ static const char STATUS_SCRIPT[] =
     "', '+s.rlog.sent+' lines sent')+"
     "(s.chip_temp?row('Chip temperature',s.chip_temp.c.toFixed(1)+' \\u00b0C (highest since start '+s.chip_temp.max_c.toFixed(1)+' \\u00b0C)'+"
     "(s.chip_temp.hot?'\\nTOO HOT: at or above '+s.chip_temp.warn_c+' \\u00b0C. Check the case is not in the sun or by a heater':'')):'')+"
+    "(s.heap?row('Memory',Math.round(s.heap.free/1024)+' KB free (lowest since start '+Math.round(s.heap.min/1024)+' KB, largest block '+Math.round(s.heap.largest/1024)+' KB)'):'')+"
     "row('Uptime',dur(s.uptime_s))+"
     "row('Firmware',s.version+' '+s.built)}"
     "catch(x){if(J=='trying')id('j').innerHTML='<p class=note>No reply from the bridge. If it joined the new network, '+"
@@ -691,7 +693,7 @@ static esp_err_t status_get(httpd_req_t *req)
              "\"to_printer\":%llu,\"from_printer\":%llu},"
              "\"rlog\":{\"enabled\":%s,\"listener\":%s,\"sent\":%lu,\"dropped\":%lu},"
              "\"ota\":{\"running\":\"%s\",\"pending\":%s,\"other_version\":\"%s\"},"
-             "\"chip_temp\":%s,\"uptime_s\":%lld,\"version\":\"%s\",\"built\":\"%s %s\"}",
+             "\"chip_temp\":%s,\"heap\":{\"free\":%lu,\"min\":%lu,\"largest\":%lu},\"uptime_s\":%lld,\"version\":\"%s\",\"built\":\"%s %s\"}",
              ssid_esc, ip, wifi_prov_rssi(), phy, channel, bssid, hostname_esc, net.static_ip ? "true" : "false", ip6_json,
              join_names[join], join_esc, join_why,
              (unsigned long)opt.target_baud, (int)opt.pins, (unsigned)opt.idle_timeout_s, p.detected ? "true" : "false",
@@ -707,7 +709,10 @@ static esp_err_t status_get(httpd_req_t *req)
              (unsigned long)b.aborted, (unsigned long long)b.bytes_to_printer,
              (unsigned long long)b.bytes_from_printer, rl.enabled ? "true" : "false", rl.listener ? "true" : "false",
              (unsigned long)rl.sent, (unsigned long)rl.dropped, ota.running, ota.pending ? "true" : "false",
-             other_esc, temp_json, (long long)(esp_timer_get_time() / 1000000), version_esc,
+             other_esc, temp_json, (unsigned long)esp_get_free_heap_size(),
+             (unsigned long)esp_get_minimum_free_heap_size(),
+             (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT),
+             (long long)(esp_timer_get_time() / 1000000), version_esc,
              app->date, app->time);
     if (json_len < 0 || (size_t)json_len >= json_cap) {
         free(json);
