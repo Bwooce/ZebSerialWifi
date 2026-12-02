@@ -20,6 +20,7 @@
 #include "zpl_units.h"
 #include "temp_alarm.h"
 #include "store_name.h"
+#include "label_last.h"
 #include <stdlib.h>
 
 static int s_failures;
@@ -1135,6 +1136,37 @@ static void test_store_names(void)
     CHECK(!store_split_path("../nvs", c, i));
 }
 
+static void test_label_last(void)
+{
+    CHECK(label_len_dmm(237, 12) == 201);      /* 237 x 25.4 / 300 = 20.07 mm */
+    CHECK(label_len_dmm(480, 8) == 600);       /* 480 / 8 = 60.0 mm */
+    CHECK(label_len_dmm(0, 12) == 0);
+    label_last_t t = {0};
+    CHECK(label_last_match(&t, 201) == NULL);
+    label_last_record(&t, 201, "cable");
+    CHECK(!strcmp(label_last_match(&t, 201), "cable"));
+    CHECK(!strcmp(label_last_match(&t, 221), "cable"));    /* 2.0 mm away: inside */
+    CHECK(label_last_match(&t, 222) == NULL);              /* 2.1 mm away: outside */
+    CHECK(label_last_match(&t, 180) == NULL);
+    label_last_record(&t, 606, "designer");
+    CHECK(t.n == 2 && !strcmp(t.e[0].slug, "designer"));
+    CHECK(!strcmp(label_last_match(&t, 600), "designer"));
+    label_last_record(&t, 200, "designer");                /* same stock as 201: replaces it */
+    CHECK(t.n == 2 && t.e[0].len_dmm == 200);
+    CHECK(!strcmp(label_last_match(&t, 201), "designer"));
+    label_last_t n = {0};                                  /* nearest wins over most recent */
+    label_last_record(&n, 300, "cable");
+    label_last_record(&n, 330, "designer");
+    CHECK(!strcmp(label_last_match(&n, 312), "cable"));
+    CHECK(!strcmp(label_last_match(&n, 315), "designer")); /* tie: the more recent */
+    label_last_t f = {0};                                  /* full table drops the oldest */
+    for (int i = 0; i < LAST_MAX + 1; i++) label_last_record(&f, 100 + 50 * i, "cable");
+    CHECK(f.n == LAST_MAX);
+    CHECK(label_last_match(&f, 100) == NULL);
+    CHECK(label_last_match(&f, 150) != NULL);
+    CHECK(label_last_match(&t, 0) == NULL);                /* no reading never matches */
+}
+
 int main(void)
 {
     test_units();
@@ -1177,6 +1209,7 @@ int main(void)
     test_json_escape();
     test_origin_matches_host();
     test_store_names();
+    test_label_last();
     printf("%d checks, %d failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }
