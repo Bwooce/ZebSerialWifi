@@ -1,13 +1,18 @@
 schema: spec-driven
 
 # Project context for OpenSpec artifacts (proposals, designs, specs, tasks).
-# The specs in openspec/specs/ describe ZebSerialWifi as built on 2026-11-01 (main at 0683988).
+# The specs in openspec/specs/ describe ZebSerialWifi as built on 2026-11-01 (main at 0683988). The label pages and the
+# label store were built on branch serve-label-pages on 2 December 2026; their specs are in
+# openspec/changes/serve-label-pages/ until that change is archived, which waits for the bridge's USB flash and a test
+# of the store on hardware.
 # Where this file, a spec, README.md or docs/superpowers/* disagree with the code, the code wins: fix the document.
 context: |
   ## Purpose
   ZebSerialWifi is a Wi-Fi to RS-232 bridge for Zebra label printers that have a DB9 serial port but no network
   connection. It plugs into the printer's DB9 and appears on the network as an ordinary network printer: raw TCP
-  on port 9100, POST /pstprnt over HTTP, advertised over mDNS/Bonjour, with a web UI for status and settings.
+  on port 9100, POST /pstprnt over HTTP, advertised over mDNS/Bonjour, with a web UI for status and settings. Its
+  address opens a label page (the Designer, or Cable flags for the roll last printed on), with designs, stock presets
+  and page settings kept in a flash store on the bridge.
   Public repository github.com/Bwooce/ZebSerialWifi, MIT licence. One unit is built and in use.
 
   ## Hardware
@@ -22,11 +27,15 @@ context: |
 
   ## Repository layout
   - firmware/: ESP-IDF 6.1 project, target esp32c6. firmware/main/*.c, Kconfig.projbuild, partitions.csv,
-    sdkconfig.defaults. Components: espressif/mdns (manifest "^1.8") and bwooce/esp_iot_log (manifest pins a git
-    commit). Host tests in firmware/test_host/ cover the pure parsers (zpl_status, urlcodec, netcfg, log_line,
-    test_label, temp_alarm).
-  - firmware/main/pages/: the label pages (cable.html, designer.html) and their shared kit.js, gzipped at build time and
-    served under /labels/.
+    sdkconfig.defaults. Components: espressif/mdns (manifest "^1.8"), joltwallet/littlefs (manifest "^1.23", the
+    label store) and bwooce/esp_iot_log (manifest pins a git commit). Host tests in firmware/test_host/ cover the pure
+    parsers (zpl_status, urlcodec, netcfg, log_line, test_label, temp_alarm, store_name, label_last).
+  - firmware/main/store.c, store_name.c (the label store and its name rules), label_last.c and label_pages.c (the page
+    table and the last page printed from on each label length).
+  - firmware/main/pages/: the label pages (cable.html, designer.html) and their shared kit.js, gzipped at build time
+    (the token @KIT_V@ in each page becomes a hash of kit.js) and served under /labels/. No drawing library is shipped.
+  - tools/: check_page_js.py (the page scripts), test_kit.mjs and test_designer.mjs (node tests of the kit's and the
+    Designer's pure functions).
   - enclosure/: zebserial_case.scad, build.sh, controls.sh, wallprobe.py, stlinfo.py, out/*.stl, renders/*.png.
     enclosure/reference/ is gitignored (datasheets, Seeed KiCad/STEP), so it is not in the repository.
   - print/: Bambu Studio CLI slicing (run_slice.sh, resolve_profile.py, *overrides*.json) and the sliced 3MFs.
@@ -61,7 +70,7 @@ context: |
   - firmware/sdkconfig.defaults and firmware/partitions.csv: the build configuration and flash layout. The symbols
     in sdkconfig.defaults, and the spec that relies on each: CONFIG_IDF_TARGET="esp32c6" and
     CONFIG_ESPTOOLPY_FLASHSIZE_4MB (Hardware, this file); CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG (device-settings,
-    Console); CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024 and CONFIG_LWIP_MAX_SOCKETS=16 (Constraints, this file);
+    Console); CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024 and CONFIG_LWIP_MAX_SOCKETS=20 (Constraints, this file);
     CONFIG_PARTITION_TABLE_CUSTOM with CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv" and
     CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (ota-updates); CONFIG_COMPILER_OPTIMIZATION_SIZE (optimise for size,
     to keep the app image small against its 0x1A0000 slot); CONFIG_LWIP_IPV6 and CONFIG_LWIP_IPV6_AUTOCONFIG
@@ -71,7 +80,12 @@ context: |
     Every other symbol keeps the ESP-IDF default: log level info, CPU 160 MHz, FreeRTOS tick 100 Hz, one core,
     and the default Wi-Fi buffers and mDNS options.
   - The components named in firmware/main/idf_component.yml: bwooce/esp_iot_log from
-    github.com/Bwooce/esp-iot-log (path esp-idf) at the commit the manifest pins, and espressif/mdns.
+    github.com/Bwooce/esp-iot-log (path esp-idf) at the commit the manifest pins, espressif/mdns and
+    joltwallet/littlefs (the label store, on the storage partition).
+  - firmware/main/pages/cable.html, designer.html and kit.js: the label pages and the kit, embedded as they are after the
+    build gzips them (PAGE_SOURCES in firmware/main/CMakeLists.txt). Each page loads the kit as kit.js?v=@KIT_V@.
+  - tools/test_kit.mjs and tools/test_designer.mjs: the node tests of the pure functions exported by kit.js and by the
+    Designer's marked blocks in designer.html; their expected values come from the ZPL manual and from the specs.
   - firmware/main/icons/favicon.ico and apple-touch-icon.png, served as they are.
 
   Informative:
@@ -83,14 +97,16 @@ context: |
   - print/README.md: the slicing settings and why each was chosen, print times and weights, and how to rebuild the
     3MFs.
   - .github/workflows/ci.yml: what CI runs on each push and pull request (OpenSpec validate, host tests, firmware
-    build, page JavaScript check, the enclosure gates when enclosure/ or the workflow changes, and the spec drift
+    build, page JavaScript check and the node tests, the enclosure gates when enclosure/ or the workflow changes, and the spec drift
     warning).
   - tools/check_page_js.py: extracts each page script from web.c and firmware/main/pages/ and runs node --check
     on it (Quality gates below).
+  - openspec/changes/serve-label-pages/design.md: why the label pages and the store are built as they are, and the
+    Known deviations to carry into the specs at archive.
   - docs/superpowers/ and docs/papercuts/: the original design and plan, and the friction log.
 
   Versions. These are observed outcomes, not requirements. The firmware was built and tested with ESP-IDF 6.1.0,
-  espressif/mdns 1.14.0 (firmware/dependencies.lock) and bwooce/esp_iot_log at commit
+  espressif/mdns 1.14.0 and joltwallet/littlefs 1.23.4 (firmware/dependencies.lock) and bwooce/esp_iot_log at commit
   e6a5a22aa21f7f4be1f956563619fbe1f11b0544. The case STLs were made with the OpenSCAD 2026.06.12 nightly and the
   manifold backend. The 3MFs in print/ were sliced with Bambu Studio 02.08.03.66 (the Application entry in their
   3D/3dmodel.model). The specs were validated with OpenSpec 1.16.0, the version CI pins.
@@ -100,10 +116,16 @@ context: |
     ota_0 0x20000 0x1A0000, ota_1 0x1C0000 0x1A0000, storage (littlefs) 0x360000 0xA0000. An app image must fit
     0x1A0000 (1,703,936 bytes).
     The partition table and bootloader change only over USB (idf.py flash); NVS keeps offset 0x9000.
-  - httpd task stack 8192 bytes (web.c web_start(): cfg.stack_size), max_open_sockets 4, lru_purge_enable,
-    max_uri_handlers 24 with 22 registered (a third new handler needs the limit raised). One server task
+  - httpd task stack 8192 bytes (web.c web_start(): cfg.stack_size), max_open_sockets 8, lru_purge_enable,
+    max_uri_handlers 32 with 30 registered (the uris[] table in web_start(); a third new handler beyond the two spare
+    needs the limit raised), uri_match_fn the wildcard matcher. One server task
     runs every handler, so a long handler (an HTTP print job, an OTA upload) holds up every other page.
-    Handlers must not put large buffers on the stack. CONFIG_HTTPD_MAX_REQ_HDR_LEN 1024, CONFIG_LWIP_MAX_SOCKETS 16.
+    Handlers must not put large buffers on the stack. CONFIG_HTTPD_MAX_REQ_HDR_LEN 1024, CONFIG_LWIP_MAX_SOCKETS 20.
+  - Label store: LittleFS on the storage partition, mounted at /store (store.c). An item is at most STORE_ITEM_MAX
+    (256 KB); the partition holds 0xA0000 bytes (655,360), so a few large designs fill it. A store write is streamed in
+    chunks of at most STORE_CHUNK from a heap buffer and abandoned after STORE_PUT_MAX_MS. Printing never depends on
+    the store: with no storage partition (a bridge updated over the air, not yet flashed over USB) or a failed mount,
+    the pages open and print with saving switched off.
   - One printer link: the UART is shared by the TCP 9100 bridge, HTTP print jobs and the status poller, one at a
     time. Only ZPL is generated by the bridge; EPL, CPCL and line-print printers get pass-through only.
   - Wi-Fi power save is switched off (WIFI_PS_NONE, for latency) when the station starts with a saved network
@@ -121,6 +143,11 @@ context: |
   - Page JavaScript embedded as C string literals in firmware/main/web.c: extract each script and run node --check
     on it before pushing (an apostrophe inside a C string once broke a served page). python3 tools/check_page_js.py
     does this for web.c and firmware/main/pages/, and CI runs it (.github/workflows/ci.yml).
+  - Label page logic: node --test tools/test_kit.mjs and node --test tools/test_designer.mjs, both run by CI. They
+    cover the pure functions of kit.js and designer.html (print settings, stock presets, design sanitising, files,
+    index merging, fit). Expected values come from the ZPL manual and the specs, not from this code's output. The
+    page's DOM, the editor's pointer handling and the script that web.c's send_ui_script() builds are checked in a
+    browser.
   - Before testing or reporting on a device, match the running firmware's version string to the commit built.
   - Enclosure: enclosure/build.sh (STL export, renders, interference checks, logo check, wall probe) and
     enclosure/controls.sh (the positive and negative controls, one `ctl` line each) must both print zero failures. build.sh overwrites

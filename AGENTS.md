@@ -8,10 +8,11 @@ constraints and conventions that every spec and change follows. Read both before
 
 | Path | What |
 |---|---|
-| `firmware/` | ESP-IDF 6.1 project, target esp32c6. Sources in `firmware/main/`; the status and setup pages and their JavaScript are C string literals in `web.c`. The label pages (`cable.html`, `designer.html`) and their shared `kit.js` are files in `firmware/main/pages/`, gzipped into the image at build time. |
-| `firmware/test_host/` | Host unit tests for the pure parsers (no ESP-IDF needed). |
+| `firmware/` | ESP-IDF 6.1 project, target esp32c6. Sources in `firmware/main/`; the Status, Printer, Bridge and setup pages and their JavaScript are C string literals in `web.c`. The label pages (`cable.html`, `designer.html`) and their shared `kit.js` are files in `firmware/main/pages/`, gzipped into the image at build time (the token `@KIT_V@` in each page becomes a hash of `kit.js`). |
+| `firmware/main/store.c`, `label_pages.c`, `label_last.c` | The label store (LittleFS on the `storage` partition), the table of label pages, and the page last printed from on each label length. |
+| `firmware/test_host/` | Host unit tests for the pure parsers, including the store's name rules and the last-used memory (no ESP-IDF needed). |
 | `tools/check_page_js.py` | Runs `node --check` on the page scripts in `web.c`, the inline scripts of `firmware/main/pages/*.html` and the `.js` files there (not `*.min.js`). |
-| `tools/test_kit.mjs`, `tools/test_designer.mjs` | `node:test` tests of the label kit, and of the Designer's pointer geometry (taken from `designer.html` between its `geometry:begin` and `geometry:end` comments). |
+| `tools/test_kit.mjs`, `tools/test_designer.mjs` | `node:test` tests of the label kit, and of the Designer's pure functions: its pointer geometry and its designs, files, index, rows, presets and fit, taken from `designer.html` between its `geometry:` and `designs:` begin and end comments. |
 | `enclosure/` | OpenSCAD case model, `build.sh` (STLs, renders and gates), `controls.sh` (controls for the gates). See `enclosure/README.md`. |
 | `print/` | Bambu Studio CLI slicing for the case (Mac with Bambu Studio only). See `print/README.md`. |
 | `openspec/` | `specs/` is the behaviour as built, one capability per directory; `changes/` holds proposals, `changes/archive/` finished ones. |
@@ -26,9 +27,9 @@ changes. Report what you ran, and never claim a check you did not run.
 | Check | Command | When |
 |---|---|---|
 | OpenSpec | `npx -y @fission-ai/openspec@1.16.0 validate --all --strict` | any change under `openspec/` |
-| Host tests | `make -C firmware/test_host` (on Linux add `CC=clang`); must end "N checks, 0 failures" | any change to a parser in `firmware/main/` |
+| Host tests | `make -C firmware/test_host` (on Linux add `CC=clang`); must end "N checks, 0 failures" | any change to a parser, the store's name rules or the last-used memory in `firmware/main/` |
 | Firmware | `cd firmware && idf.py build`, with no warnings (warnings are errors) | any change under `firmware/` |
-| Page JavaScript | `python3 tools/check_page_js.py`; for `kit.js` also `node --test tools/test_kit.mjs`; for `designer.html` also `node --test tools/test_designer.mjs` | any change to `web.c` or `firmware/main/pages/` |
+| Page JavaScript | `python3 tools/check_page_js.py`, then `node --test tools/test_kit.mjs` and `node --test tools/test_designer.mjs` (CI runs all three) | any change to `web.c` or `firmware/main/pages/` |
 | Enclosure | `enclosure/build.sh` and `enclosure/controls.sh`, both with zero failures | any change under `enclosure/` |
 
 On the Mac the ESP-IDF toolchain is set up with `. ~/esp/esp-idf-v6.1/export.sh`, and OpenSCAD is

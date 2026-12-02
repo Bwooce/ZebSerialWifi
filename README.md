@@ -25,8 +25,13 @@ toolchain for the first flash, and a 3D printer for the case.
   example on the ZD421) would never get to sleep that way, so it is asked only while the Status page is open or
   something reads `/api/status`, at most every 30 s, and once after each job. If it stops answering it is asked
   every 10 s, so a printer switched off or replaced is still noticed. The GX430t has neither setting and is polled.
-- **Web pages:** Status (printer state, configuration, the bridge's own state), Printer (the printer's settings and
-  actions such as feed and calibrate) and Bridge (Wi-Fi, network, serial link, remote log and firmware updates).
+- **Label pages:** the bridge's address opens a page for making and printing labels, the Designer or Cable flags,
+  chosen by the labels in the printer. Designs, stock presets and page settings are kept on the bridge. See Label
+  pages below.
+- **Web pages:** Status (printer state, configuration, the bridge's own state, at `/status`), Printer (the printer's
+  settings and actions such as feed and calibrate) and Bridge (Wi-Fi, network, serial link, remote log, label storage
+  and firmware updates). A bar along the top of every label page links the label pages, Status, Printer and Bridge;
+  the other three pages link back to the label pages with a Labels link.
 - **Wi-Fi:** first set-up through its own access point; later changes from the Bridge page. A new network is tried for
   30 s and the bridge goes back to the old one if it fails.
 - **Remote log:** sends its log to an [iot_log](https://github.com/Bwooce/esp-iot-log) receiver (on by default; it
@@ -276,7 +281,8 @@ design is lost, so keep copies of your designs as files.
 
 1. **Join Wi-Fi.** On first start the bridge opens an open network called `ZebSerial-XXXX`. Join it; the set-up page
    opens (or go to http://192.168.4.1/). Choose the network and enter its password.
-2. **Find it:** http://zebserial.local/ (the hostname can be changed on the Bridge page).
+2. **Find it:** http://zebserial.local/ opens a label page (the hostname can be changed on the Bridge page). The Status
+   page is at http://zebserial.local/status.
 3. **Add the printer on a Mac:** System Settings, Printers & Scanners, Add Printer. Pick "Zebra GX430t (zebserial)"
    (your model) from the list; Use should say "Zebra ZPL Label Printer". If the Mac does not see it (some networks
    lose multicast between access points), add it by IP instead: the IP tab, protocol "HP Jetdirect – Socket", address
@@ -304,6 +310,54 @@ The test label also has 0 to 4 mm scales at the two top corners, measured in fro
 edge falls on each shows how far the print is off centre; the Printer page says how to turn the two readings into a
 Left Position change.
 
+## Label pages
+
+Open the bridge's address, http://zebserial.local/, and it shows a label page, not the Status page. The Status, Printer
+and Bridge pages are one click away in the bar along the top of every page, which starts with a link to each label
+page. The bar also says the printer's resolution and the length of its labels, and has a "Check again" button.
+
+**How the bridge chooses the page.** It remembers, for each label length, the page you last printed from. When you
+open the address it goes to the page last printed from on the labels now in the printer (the same length, within
+2 mm), and to the Designer when it has not seen those labels or cannot read the printer. A page left open when you
+change rolls shows a notice with a link to the page for the new labels; it does not move by itself and keeps your work.
+
+**Designer.** A general label designer. A design is text, images, lines and boxes on a label, drawn at 203 or 300 dpi.
+The Editor view moves and resizes elements; the Print view fills in the values of any variables, one row per label
+or batch, and prints. Text can be made a variable, and each variable becomes a column in Print. The rows you type
+are kept for next time. Images are scaled down to the size they print at before they are stored.
+
+- Designs are kept on the bridge, so every device sees the same ones. Nothing is saved while you drag: an "unsaved"
+  mark shows until you press Save, leave the Editor view or print, which saves first. An untouched starter or a blank new design is
+  never stored.
+- To keep a copy, or to move a design to another bridge, use **Download design**, which writes one file, and **Open
+  design file** on the other bridge. Keep copies as files: erasing the label storage on the Bridge page removes every
+  saved design. A file from the older stand-alone Designer opens too.
+- A design records its resolution. The page will not print a 203 dpi design on a 300 dpi printer, or a design that is
+  more than 1 mm larger than the labels in the printer, and says why. With the printer not read it prints and says
+  that the stock could not be checked.
+
+**Cable flags.** Flag labels for cables: type one cable per row (two lines of text, and a quantity); the same text is
+printed on both ends with a blank middle that wraps round the cable. It sets its sizes from the printer's resolution.
+Its settings and rows are kept on the bridge.
+
+**Stock presets and print settings.** A stock preset describes a roll: its printable width and length, the length from
+one gap to the next, where printing starts, and four print settings: darkness (0 to 30), print speed, print method
+(direct thermal or thermal transfer) and media tracking (gap or notch, mark, continuous). A setting left blank is the
+printer's own. The Designer makes, edits and deletes presets, and offers to make one from what the printer reports when
+the labels in the printer match none. Both label pages use the preset that matches the loaded labels (length within
+2 mm). A design can override darkness and speed for itself.
+
+- The settings are sent at the start of each print and are never saved in the printer, so they last until the printer
+  is switched off or another job changes them.
+- A speed the printer does not take (2 to 4 at 300 dpi, 2 to 6 at 203 dpi) is left out of the job, and the page says so.
+- With a preset loaded, a label does not set media tracking itself, so the preset's tracking, or the printer's own, stands.
+  With no preset loaded, each label sets gap or notch tracking.
+
+**Printing and saving.** A page checks the printer's state before a print and will not send a job to a printer that
+reports its head open, out of labels or paused. After the one flash over USB (see Label storage above), designs,
+presets, rows and settings are saved on the bridge. Before that flash a bridge updated only over the network still
+prints from the label pages, but saving is off and a notice says so; use Download design to keep a design.
+
 ## Printing from a web page
 
 Like Zebra's own network printers, the bridge prints whatever ZPL is posted to `/pstprnt`:
@@ -321,10 +375,8 @@ replies are not passed back. 503 means the printer was busy for 15 s (another jo
 or settings), and 504 means the printer stopped taking data for 30 s (paper or ribbon out, head open) and the rest
 of the job was dropped.
 
-The cable flag page is on the bridge, under Labels (`/labels/cable`): flag labels for cables on 60 x 20 mm stock, the
-same text on both ends with a blank middle that wraps round the cable. Open it from the Labels menu and type one cable
-per row. There is no file to open and no address to type. Its settings and rows are kept on the bridge, in the label
-store.
+The label pages print through the same route (see Label pages above); they are on the bridge, so there is no file to
+open and no address to type.
 
 ## Remote log
 
