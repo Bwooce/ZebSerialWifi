@@ -19,6 +19,7 @@
 #include "remote_log.h"
 #include "sdkconfig.h"
 #include "settings.h"
+#include "store.h"
 #include "temp_mon.h"
 #include "web.h"
 #include "wifi_prov.h"
@@ -163,6 +164,7 @@ void app_main(void)
 {
     ESP_ERROR_CHECK(settings_init());
     remote_log_init();  /* first, so the boot log reaches the remote log too */
+    store_init();       /* after the remote log, so its lines reach it; never fails the boot */
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "ZebSerialWifi %s built %s %s, IDF %s", app->version, app->date, app->time, app->idf_ver);
     board_init();

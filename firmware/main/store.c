@@ -1,0 +1,180 @@
+/* The label store: LittleFS on the "storage" partition. See store.h. */
+#include "store.h"
+#include <dirent.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "esp_littlefs.h"
+#include "esp_log.h"
+#include "esp_partition.h"
+#include "settings.h"
+#include "store_name.h"
+
+static const char *TAG = "store";
+static store_state_t s_state = STORE_ABSENT;
+
+static bool partition_present(void)
+{
+    return esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, STORE_PARTITION) != NULL;
+}
+
+static esp_err_t mount_store(void)
+{
+    esp_vfs_littlefs_conf_t conf = {
+        .base_path = STORE_MOUNT,
+        .partition_label = STORE_PARTITION,
+        .format_if_mount_failed = false,
+    };
+    return esp_vfs_littlefs_register(&conf);
+}
+
+/* Deletes every *.tmp in every collection directory: leftovers of an upload that never finished. */
+static int sweep_tmp(void)
+{
+    int removed = 0;
+    DIR *root = opendir(STORE_MOUNT);
+    if (!root) {
+        return 0;
+    }
+    const size_t suffix_len = strlen(STORE_TMP_SUFFIX);
+    struct dirent *c;
+    while ((c = readdir(root)) != NULL) {
+        if (c->d_type != DT_DIR || !store_collection_ok(c->d_name)) {
+            continue;
+        }
+        char dir[sizeof(STORE_MOUNT) + sizeof(c->d_name) + 1];
+        snprintf(dir, sizeof(dir), STORE_MOUNT "/%s", c->d_name);
+        DIR *d = opendir(dir);
+        if (!d) {
+            continue;
+        }
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            size_t n = strlen(e->d_name);
+            if (n <= suffix_len || strcmp(e->d_name + n - suffix_len, STORE_TMP_SUFFIX) != 0 ||
+                n > STORE_ID_MAX + suffix_len) {
+                continue;
+            }
+            char file[sizeof(dir) + sizeof(e->d_name) + 1];
+            snprintf(file, sizeof(file), "%s/%s", dir, e->d_name);
+            if (unlink(file) == 0) {
+                removed++;
+            }
+        }
+        closedir(d);
+    }
+    closedir(root);
+    return removed;
+}
+
+/* Formats (unmounting first when mounted), mounts and sets the flag. */
+static esp_err_t format_mount_flag(void)
+{
+    if (esp_littlefs_mounted(STORE_PARTITION)) {
+        esp_vfs_littlefs_unregister(STORE_PARTITION);
+    }
+    esp_err_t err = esp_littlefs_format(STORE_PARTITION);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "format failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = mount_store();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "mount after format failed: %s", esp_err_to_name(err));
+        return err;
+    }
+    err = settings_set_flag(STORE_FLAG_KEY, true);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not save the format flag: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+void store_init(void)
+{
+    if (!partition_present()) {
+        s_state = STORE_ABSENT;
+        ESP_LOGW(TAG, "no %s partition, label storage is off", STORE_PARTITION);
+        return;
+    }
+    if (!settings_get_flag(STORE_FLAG_KEY)) {
+        ESP_LOGI(TAG, "first use, formatting %s", STORE_PARTITION);
+        if (format_mount_flag() != ESP_OK) {
+            if (esp_littlefs_mounted(STORE_PARTITION)) {
+                esp_vfs_littlefs_unregister(STORE_PARTITION);
+            }
+            s_state = STORE_FAILED;
+            ESP_LOGW(TAG, "first format failed, label storage is off");
+            return;
+        }
+        s_state = STORE_READY;
+        ESP_LOGI(TAG, "formatted and mounted at %s", STORE_MOUNT);
+        return;
+    }
+    esp_err_t err = mount_store();
+    if (err != ESP_OK) {
+        s_state = STORE_FAILED;
+        ESP_LOGW(TAG, "mount failed: %s; label storage is off until it is erased", esp_err_to_name(err));
+        return;
+    }
+    s_state = STORE_READY;
+    int removed = sweep_tmp();
+    size_t total = 0;
+    size_t used = 0;
+    store_usage(&total, &used);
+    ESP_LOGI(TAG, "mounted at %s, %u of %u bytes used, %d temporary files removed", STORE_MOUNT, (unsigned)used,
+             (unsigned)total, removed);
+}
+
+store_state_t store_state(void)
+{
+    return s_state;
+}
+
+esp_err_t store_erase(void)
+{
+    if (!partition_present()) {
+        s_state = STORE_ABSENT;
+        return ESP_ERR_NOT_FOUND;
+    }
+    esp_err_t err = format_mount_flag();
+    if (err != ESP_OK) {
+        if (esp_littlefs_mounted(STORE_PARTITION)) {
+            esp_vfs_littlefs_unregister(STORE_PARTITION);
+        }
+        s_state = STORE_FAILED;
+        return err;
+    }
+    s_state = STORE_READY;
+    ESP_LOGI(TAG, "erased and mounted at %s", STORE_MOUNT);
+    return ESP_OK;
+}
+
+bool store_usage(size_t *total, size_t *used)
+{
+    if (s_state != STORE_READY) {
+        return false;
+    }
+    return esp_littlefs_info(STORE_PARTITION, total, used) == ESP_OK;
+}
+
+bool store_path(char *path, size_t len, const char *coll, const char *id, bool tmp, bool mk)
+{
+    if (!store_collection_ok(coll) || !store_id_ok(id)) {
+        return false;
+    }
+    int n = snprintf(path, len, STORE_MOUNT "/%s/%s%s", coll, id, tmp ? STORE_TMP_SUFFIX : "");
+    if (n < 0 || (size_t)n >= len) {
+        return false;
+    }
+    if (mk) {
+        char dir[sizeof(STORE_MOUNT) + STORE_NAME_MAX + 2];
+        snprintf(dir, sizeof(dir), STORE_MOUNT "/%s", coll);
+        if (mkdir(dir, 0777) != 0 && errno != EEXIST) {
+            return false;
+        }
+    }
+    return true;
+}
