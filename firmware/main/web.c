@@ -256,7 +256,7 @@ typedef enum {
     NAV_BRIDGE,
 } nav_page_t;
 
-/* Page head, heading and the bar linking the three pages. */
+/* Page head, heading and the bar linking the pages. Labels is never the current page here: it is the root address. */
 static void send_page_start(httpd_req_t *req, nav_page_t page, const char *title)
 {
     httpd_resp_set_type(req, "text/html");
@@ -265,7 +265,8 @@ static void send_page_start(httpd_req_t *req, nav_page_t page, const char *title
     const char *cur = " aria-current=page";
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "%s</h2><nav><a href='/'%s>Status</a><a href=/printer%s>Printer</a><a href=/bridge%s>Bridge</a></nav>",
+             "%s</h2><nav><a href='/'>Labels</a><a href=/status%s>Status</a><a href=/printer%s>Printer</a>"
+             "<a href=/bridge%s>Bridge</a></nav>",
              title, page == NAV_STATUS ? cur : "", page == NAV_PRINTER ? cur : "", page == NAV_BRIDGE ? cur : "");
     httpd_resp_sendstr_chunk(req, buf);
 }
@@ -555,10 +556,91 @@ static const char STATUS_SCRIPT[] =
 
 static void send_ui_script(httpd_req_t *req);
 
+/* What the cached ^HH reading says about the roll. have is false when there is no reading. */
+typedef struct {
+    bool have;
+    int64_t age_ms;
+    int dpmm;          /* as the printer reports it, 0 if unknown */
+    int width_dots;    /* 0 if unknown */
+    int length_dots;   /* 0 if unknown */
+    char media;        /* ZPL media letter, 0 if unknown */
+} label_reading_t;
+
+/* Reads the cache only; never waits for the printer. */
+static void label_reading_get(label_reading_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    r->age_ms = -1;
+    zpl_hh_t *hh = malloc(sizeof(*hh));
+    if (hh == NULL) {
+        return;
+    }
+    int64_t age_ms = -1;
+    if (printer_link_get_config(hh, &age_ms)) {
+        zpl_printer_cfg_t cfg;
+        zpl_cfg_from_hh(hh, &cfg);
+        r->have = true;
+        r->age_ms = age_ms;
+        r->dpmm = cfg.dpmm;
+        if (cfg.known & (1u << ZPL_CFG_WIDTH)) {
+            r->width_dots = cfg.v[ZPL_CFG_WIDTH];
+        }
+        if (cfg.known & (1u << ZPL_CFG_LENGTH)) {
+            r->length_dots = cfg.v[ZPL_CFG_LENGTH];
+        }
+        if (cfg.known & (1u << ZPL_CFG_MEDIA)) {
+            r->media = (char)cfg.v[ZPL_CFG_MEDIA];
+        }
+    }
+    free(hh);
+}
+
+/* The page the root address opens for this reading; *len_dmm is the label length in 0.1 mm, 0 for no reading. */
+static const label_page_t *home_page_for(const label_reading_t *r, int *len_dmm)
+{
+    int len = r->have ? label_len_dmm(r->length_dots, r->dpmm) : 0;
+    *len_dmm = len;
+    const label_page_t *page = NULL;
+    if (len > 0) {
+        label_last_t t;
+        memset(&t, 0, sizeof(t));
+        label_last_get(&t);
+        const char *slug = label_last_match(&t, len);
+        page = slug != NULL ? label_page_find(slug) : NULL;
+    }
+    return page != NULL ? page : label_page_general();
+}
+
+/* The page the root address opens now, from the cached reading. The one place that chooses it. */
+static const label_page_t *home_page(int *len_dmm)
+{
+    label_reading_t r;
+    label_reading_get(&r);
+    return home_page_for(&r, len_dmm);
+}
+
 static esp_err_t root_get(httpd_req_t *req)
 {
     if (on_ap(req)) {
         return send_setup_page(req);
+    }
+    if (!host_allowed(req)) {
+        return cross_site(req);
+    }
+    int len_dmm;
+    const label_page_t *page = home_page(&len_dmm);
+    char location[LABEL_SLUG_MAX + 16];
+    snprintf(location, sizeof(location), "/labels/%s", page->slug);
+    httpd_resp_set_status(req, "302 Found");
+    httpd_resp_set_hdr(req, "Location", location);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t status_get_page(httpd_req_t *req)
+{
+    if (on_ap(req)) {
+        return to_setup_page(req);
     }
     if (!host_allowed(req)) {
         return cross_site(req);
@@ -819,6 +901,97 @@ static esp_err_t printer_config_get(httpd_req_t *req)
     }
     httpd_resp_sendstr_chunk(req, "}}");
     return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+/* GET /api/labels: the page table, the store and the cached printer reading. Never waits for the printer. */
+static esp_err_t labels_api_get(httpd_req_t *req)
+{
+    if (on_ap(req)) {
+        return to_setup_page(req);
+    }
+    if (!host_allowed(req)) {
+        return cross_site(req);
+    }
+    label_reading_t r;
+    label_reading_get(&r);
+    bool refreshing = !r.have || r.age_ms > CFG_MAX_AGE_MS;
+    if (refreshing) {
+        printer_link_request_config();
+    }
+    int len_dmm;
+    const label_page_t *home = home_page_for(&r, &len_dmm);
+
+    const esp_app_desc_t *app = esp_app_get_description();
+    char version_esc[sizeof(app->version) * 6];
+    json_escape(app->version, version_esc, sizeof(version_esc));
+    store_state_t st = store_state();
+    const char *store = st == STORE_READY ? "ready" : st == STORE_FAILED ? "failed" : "absent";
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    char line[LABEL_SLUG_MAX * 6 + 40 * 6 + sizeof(version_esc) + 128];
+    snprintf(line, sizeof(line), "{\"version\":\"%s\",\"store\":\"%s\",\"refreshing\":%s,\"pages\":[", version_esc, store,
+             refreshing ? "true" : "false");
+    httpd_resp_sendstr_chunk(req, line);
+    size_t n;
+    const label_page_t *pages = label_pages(&n);
+    for (size_t i = 0; i < n; i++) {
+        char slug[LABEL_SLUG_MAX * 6 + 1];
+        char title[40 * 6 + 1];
+        json_escape(pages[i].slug, slug, sizeof(slug));
+        json_escape(pages[i].title, title, sizeof(title));
+        snprintf(line, sizeof(line), "%s{\"slug\":\"%s\",\"title\":\"%s\",\"general\":%s}", i ? "," : "", slug, title,
+                 pages[i].general ? "true" : "false");
+        httpd_resp_sendstr_chunk(req, line);
+    }
+    char printer[192] = "null";
+    if (r.have) {
+        char media[2] = {r.media != 0 ? r.media : '\0', '\0'};
+        char media_esc[8];
+        json_escape(media, media_esc, sizeof(media_esc));
+        snprintf(printer, sizeof(printer),
+                 "{\"age_ms\":%lld,\"dpmm\":%d,\"true_dpmm\":%.3f,\"width_dots\":%d,\"length_dots\":%d,"
+                 "\"length_dmm\":%d,\"media\":\"%s\"}",
+                 (long long)r.age_ms, r.dpmm, zpl_true_dpmm(r.dpmm), r.width_dots, r.length_dots, len_dmm, media_esc);
+    }
+    char home_esc[LABEL_SLUG_MAX * 6 + 1];
+    json_escape(home->slug, home_esc, sizeof(home_esc));
+    snprintf(line, sizeof(line), "],\"printer\":%s,\"home\":\"%s\"}", printer, home_esc);
+    httpd_resp_sendstr_chunk(req, line);
+    return httpd_resp_sendstr_chunk(req, NULL);
+}
+
+/* POST /api/labels, form field used=<slug>: record that page against the cached label length. */
+static esp_err_t labels_api_post(httpd_req_t *req)
+{
+    if (on_ap(req)) {
+        return to_setup_page(req);
+    }
+    if (!same_origin(req)) {
+        return cross_site(req);
+    }
+    char body[BODY_MAX + 1];
+    if (!read_form(req, body)) {
+        return ESP_FAIL;
+    }
+    char slug[LABEL_SLUG_MAX + 2];
+    const label_page_t *page = NULL;
+    if (form_get(body, "used", slug, sizeof(slug))) {
+        page = label_page_find(slug);
+    }
+    if (page == NULL) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unknown label page");
+    }
+    int len_dmm;
+    (void)home_page(&len_dmm);  /* the cached length, read as the root address reads it */
+    if (len_dmm > 0) {
+        label_last_t t;
+        memset(&t, 0, sizeof(t));
+        label_last_get(&t);
+        label_last_record(&t, len_dmm, page->slug);
+        label_last_put(&t);
+    }
+    return httpd_resp_send(req, NULL, 0);
 }
 
 /*
@@ -1205,7 +1378,7 @@ static void send_wifi_section(httpd_req_t *req, const settings_net_t *net)
     wifi_join_state_t join = wifi_prov_join_state(join_ssid, &why);
     html_escape(join_ssid, join_esc, sizeof(join_esc));
     if (join == WIFI_JOIN_TRYING) {
-        snprintf(buf, sizeof(buf), "<p class=note>Trying network %s. <a href=/>The status page</a> shows the result.</p>",
+        snprintf(buf, sizeof(buf), "<p class=note>Trying network %s. <a href=/status>The status page</a> shows the result.</p>",
                  join_esc);
         httpd_resp_sendstr_chunk(req, buf);
     } else if (join == WIFI_JOIN_JOINED) {
@@ -1880,7 +2053,7 @@ static esp_err_t boot_other_post(httpd_req_t *req)
     }
     httpd_resp_set_type(req, "text/html");
     httpd_resp_sendstr_chunk(req, PAGE_HEAD);
-    httpd_resp_sendstr_chunk(req, "<p>Restarting into the other firmware. <a href=/>Back to the status page</a> in "
+    httpd_resp_sendstr_chunk(req, "<p>Restarting into the other firmware. <a href=/status>Back to the status page</a> in "
                                   "about 20 s.</p>");
     send_page_end(req);
     restart_soon();
@@ -2002,7 +2175,7 @@ static esp_err_t wifi_join_post(httpd_req_t *req)
     }
     ESP_LOGI(TAG, "joining WiFi network \"%s\" from the web page", ssid);
     /* the status page polls, so it shows the join's outcome while the bridge is still reachable here */
-    return redirect_to(req, "/");
+    return redirect_to(req, "/status");
 }
 
 static esp_err_t forget_post(httpd_req_t *req)
@@ -2356,6 +2529,7 @@ void web_start(void)
     }
     const httpd_uri_t uris[] = {
         {.uri = "/", .method = HTTP_GET, .handler = root_get},
+        {.uri = "/status", .method = HTTP_GET, .handler = status_get_page},
         {.uri = "/save", .method = HTTP_POST, .handler = save_post},
         {.uri = "/api/status", .method = HTTP_GET, .handler = status_get},
         {.uri = "/favicon.svg", .method = HTTP_GET, .handler = favicon_get},
@@ -2370,6 +2544,8 @@ void web_start(void)
         {.uri = "/redetect", .method = HTTP_POST, .handler = redetect_post},
         {.uri = "/forget", .method = HTTP_POST, .handler = forget_post},
         {.uri = "/api/printer_config", .method = HTTP_GET, .handler = printer_config_get},
+        {.uri = "/api/labels", .method = HTTP_GET, .handler = labels_api_get},
+        {.uri = "/api/labels", .method = HTTP_POST, .handler = labels_api_post},
         {.uri = "/printer_config", .method = HTTP_POST, .handler = printer_config_post},
         {.uri = "/printer_action", .method = HTTP_POST, .handler = printer_action_post},
         {.uri = "/printer_test", .method = HTTP_POST, .handler = printer_test_post},
