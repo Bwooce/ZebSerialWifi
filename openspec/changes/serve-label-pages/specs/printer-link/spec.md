@@ -21,16 +21,15 @@ the next event, except that a read refused because the link was busy counts as n
 - **THEN** the job SHALL NOT be delayed, and the read SHALL happen once the link is free
 
 ### Requirement: Events that ask for a configuration read
-A read SHALL be asked for: when a printer is detected; `CFG_SETTLE_MS` (5000 ms) after the printer answers `~HS`
-again following silence, or reports the head closed after reporting it open (a Zebra with its head open does not
-answer `~HS`, so a roll change shows as silence then an answer); `CFG_SETTLE_MS` after the bridge sends the printer
-a command with `printer_link_send_zpl()`; when a postponed setup of the printer completes; and when
-`printer_link_request_config()` is called. Only the last MAY wake a printer that sleeps.
+A read SHALL be asked for: when a printer is detected; when a postponed setup of the printer completes; when
+`printer_link_request_config()` is called; and, `CFG_SETTLE_MS` (5000 ms) later, when the printer answers `~HS`
+again after silence, when it reports the head closed after open, and when the bridge has sent it a command with
+`printer_link_send_zpl()`. Only a request MAY wake a printer that sleeps.
 
 **Source**: `firmware/main/printer_link.c` `poll_once()`, `probe_hs()`, `detect()`, `printer_link_send_zpl()`, `printer_link_request_config()`, `CFG_SETTLE_MS`
 
 #### Scenario: Roll changed
-- **GIVEN** the printer stopped answering `~HS` while its head was open
+- **GIVEN** the printer stopped answering `~HS` while its head was open (a Zebra with its head open does not answer)
 - **WHEN** it answers again
 - **THEN** the link task SHALL read the configuration 5000 ms later, so a calibration on head close has finished
 
