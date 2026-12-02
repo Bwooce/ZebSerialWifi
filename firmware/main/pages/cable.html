@@ -695,10 +695,12 @@ function gfa({ bits, H, BPR }) {
   }
   return out;
 }
-function labelZpl(r, qty) {
+// track: the body's media tracking from Kit.bodyTracking(): ^MNY with no preset loaded, as before, else none (the head of
+// the job carries a preset's, and an unset one leaves the printer's own)
+function labelZpl(r, qty, track) {
   const total = r.BPR * r.H;
   // orientation and width go with every job: Label LIVE and other senders change them
-  return `^XA^PO${S.rot ? 'I' : 'N'}^PW${r.W}^LH0,0^MNY^FO0,0^GFA,${total},${total},${r.BPR},${gfa(r)}^FS^PQ${Math.max(1, qty | 0)},0,1,Y^XZ\n`;
+  return `^XA^PO${S.rot ? 'I' : 'N'}^PW${r.W}^LH0,0${track}^FO0,0^GFA,${total},${total},${r.BPR},${gfa(r)}^FS^PQ${Math.max(1, qty | 0)},0,1,Y^XZ\n`;
 }
 
 // ---------- rows ----------
@@ -814,10 +816,10 @@ $('#printBtn').addEventListener('click', async () => {
   if (bad.length) { showStatus('err', `<span class="dot err"></span><span>${bad.length} row${bad.length === 1 ? '' : 's'} won't fit the label (first: “${esc(bad[0].r.a || bad[0].r.b)}”). Shorten the text or use two lines.</span>`); return; }
   if (n > 50 && !confirm(`Print ${n} labels?`)) return;
   flushSave();
-  const zpl = rendered.map(x => labelZpl(x.out, x.r.q)).join('');
+  const stock = Kit.loadedStock();
+  const zpl = rendered.map(x => labelZpl(x.out, x.r.q, Kit.bodyTracking(stock))).join('');
   const b = $('#printBtn'); b.disabled = true;
   showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} (${(zpl.length / 1024).toFixed(1)} KB) to the bridge…</span>`);
-  const stock = Kit.loadedStock();
   const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined });
   const text = (res.text || '').trim();
   if (res.ok) {

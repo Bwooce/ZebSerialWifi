@@ -573,6 +573,7 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
             <button class="btn" id="presetNew">New preset…</button>
             <button class="btn" id="presetEdit">Edit preset…</button>
             <button class="btn" id="presetDelete">Delete preset</button>
+            <button class="btn" id="presetAll">All presets…</button>
           </div>
           <div class="muted" style="font-size:11.5px;line-height:1.45" id="presetNote"></div>
           <div class="field-row c2">
@@ -633,6 +634,14 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
     <table class="dl-table"><tbody id="dlRows"></tbody></table>
     <p class="muted" id="dlUsage" style="font-size:12px"></p>
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="dlFile">Open design file…</button><button class="btn btn-primary" id="dlClose">Close</button></div>
+  </div>
+</div>
+<div class="modal hidden" id="presetList" role="dialog" aria-label="Stock presets">
+  <div class="modal-card">
+    <h2>Stock presets</h2>
+    <table class="dl-table"><tbody id="plRows"></tbody></table>
+    <p class="muted" id="plNote" style="font-size:12px"></p>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn btn-primary" id="plClose">Close</button></div>
   </div>
 </div>
 <div class="modal hidden" id="presetEditor" role="dialog" aria-label="Stock preset">
@@ -721,7 +730,6 @@ const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 const DARKNESS_MIN = 0, DARKNESS_MAX = 30;
 const SPEED_MIN = 2, SPEED_MAX = 6, SPEED_MAX_12DPMM = 4;
 const speedMax = dpmm => (dpmm === 12 ? SPEED_MAX_12DPMM : SPEED_MAX);
-const KIT_SPEED_MAX = 14;               // the kit's own ^PR limit in settingsZpl(): what it sends, as the send line says
 // A stock preset's sizes and where its printable area starts, from the top of the tag, in mm.
 const PRESET_MM_MIN = 1, PRESET_MM_MAX = LABEL_MM_MAX;
 const PRESET_OFFSET_MIN_MM = -2, PRESET_OFFSET_MAX_MM = 20;
@@ -1175,29 +1183,63 @@ function presetCheck(f, dpmm) {
                    settings: { darkness, speed, method: method === 'D' || method === 'T' ? method : null, tracking: ['Y', 'M', 'N'].includes(tracking) ? tracking : null } };
   return { ok: !why.length, preset: f.id ? Object.assign({ id: f.id }, preset) : preset, why };
 }
-// One line saying what a print sends at the head of the job, as Kit.settingsZpl() will build it: the stock's settings
-// (the kit's own ranges: darkness 0 to 30, speed 2 to 14), with the design's darkness and speed in their place.
-const METHOD_WORDS = { D: 'direct thermal', T: 'thermal transfer' };
-const TRACKING_WORDS = { Y: 'gap or notch tracking', M: 'black mark tracking', N: 'continuous media' };
-function settingsLine(stock, override) {
-  const s = (stock && stock.settings) || {}, o = override || {}, fromDesign = [], fromStock = [];
-  const ok = { darkness: v => Number.isInteger(v) && v >= DARKNESS_MIN && v <= DARKNESS_MAX, speed: v => Number.isInteger(v) && v >= SPEED_MIN && v <= KIT_SPEED_MAX };
-  for (const k of ['darkness', 'speed']) {
-    if (ok[k](o[k])) fromDesign.push(`${k} ${o[k]}`);
-    else if (stock && ok[k](s[k])) fromStock.push(`${k} ${s[k]}`);
-  }
-  if (stock && METHOD_WORDS[s.method]) fromStock.push(METHOD_WORDS[s.method]);
-  if (stock && TRACKING_WORDS[s.tracking]) fromStock.push(TRACKING_WORDS[s.tracking]);
+// One line saying what a print sends, from the kit's own plan for it (Kit.settingsPlan(): { parts, dropped }), so the line
+// cannot drift from what is sent. Each part names where it comes from: the design's override or the stock's settings.
+// bodyTrack: the label body's own tracking (Kit.bodyTracking()), named when it is sent.
+function settingsLine(plan, stockName, bodyTrack) {
+  const text = from => plan.parts.filter(x => x.from === from).map(x => x.text).join(', ');
   const parts = [];
-  if (fromDesign.length) parts.push(fromDesign.join(', ') + ' from this design');
-  if (fromStock.length) parts.push(fromStock.join(', ') + ` from stock “${stock.name}”`);
-  if (!parts.length) return "The printer's own settings.";
-  const line = parts.join('; ') + '.';
-  return line[0].toUpperCase() + line.slice(1);
+  if (text('override')) parts.push(text('override') + ' from this design');
+  if (text('settings')) parts.push(text('settings') + (stockName ? ` from stock “${stockName}”` : ''));
+  let line = parts.length ? parts.join('; ') + '.' : "The printer's own settings.";
+  line = line[0].toUpperCase() + line.slice(1);
+  for (const d of plan.dropped) line += ' ' + d;
+  if (bodyTrack) line += ' Each label also sets ' + bodyTrack + ', gap or notch tracking.';
+  return line;
 }
-// The label's own media tracking: ^MNY (gap or notch), as before, unless the stock sets tracking at the head of the job,
-// which a ^MN in the label would undo.
-const labelTracking = tracking => (['Y', 'M', 'N'].includes(tracking) ? '' : '^MNY\n');
+const mmText = v => (+v.toFixed(1)).toString();
+// A preset's size is a design's size: its millimetres at the true pitch of the design's resolution give the design's dots.
+const presetMatches = (p, W, H, dpi) => !!p && stockMm(p.wMm) > 0 && stockMm(p.lMm) > 0 && mmToDots(p.wMm, dpi) === W && mmToDots(p.lMm, dpi) === H;
+// A length in dots as millimetres to 0.01, chosen so that mmToDots() gives the dots back (a plain rounding to 0.01 can miss by one).
+function mmForDots(dots, dpi) {
+  const base = Math.round(dots / trueDpmm(dpi) * 100);
+  for (const k of [0, 1, -1, 2, -2]) { const mm = (base + k) / 100; if (mmToDots(mm, dpi) === dots) return mm; }
+  return base / 100;
+}
+// Is the make-a-preset offer shown? The printer reports a label length (r.lDots; the width may be missing) and no preset matches.
+const offerPreset = (r, loaded) => !!(r && r.lDots && !loaded);
+// A design's speed override at a new resolution: { speed, reset }; a speed too fast for the new resolution is reset to null.
+const overrideAtDpi = (override, dpi) => {
+  const sp = override ? override.speed : null;
+  return sp !== null && sp !== undefined && sp > speedMax(dpi === 300 ? 12 : 8) ? { speed: null, reset: true } : { speed: sp === undefined ? null : sp, reset: false };
+};
+// How many elements reach beyond a label of W x H dots (a turned element is taken by its stored box).
+const elementsOutside = (elements, W, H) => elements.filter(e => e.x < 0 || e.y < 0 || e.x + e.w > W || e.y + e.h > H).length;
+// The sentence for a design whose linked preset has another size now, or '' (a difference of one dot is a rounding).
+function presetSizeNotice(p, st) {
+  if (!p || !stockMm(p.wMm) || !stockMm(p.lMm)) return '';
+  const W = mmToDots(p.wMm, st.dpi), H = mmToDots(p.lMm, st.dpi);
+  if (Math.abs(W - st.W) <= 1 && Math.abs(H - st.H) <= 1) return '';
+  return `The preset “${p.name}” is now ${+p.wMm} × ${+p.lMm} mm. This design is ${mmText(dotsToMm(st.W, st.dpi))} × ${mmText(dotsToMm(st.H, st.dpi))} mm.`;
+}
+// ---- the label's ZPL ----
+function toHex(bits, BPR, H) {
+  const hex = '0123456789ABCDEF'; let s = '';
+  for (let r = 0; r < H; r++) {
+    for (let b = 0; b < BPR; b++) { const v = bits[r * BPR + b]; s += hex[v >> 4] + hex[v & 15]; }
+    s += '\n';
+  }
+  return s;
+}
+// One label: r is the rendered bitmap { W, H, BPR, bits }; track is the body's media tracking from Kit.bodyTracking(), '^MNY'
+// or ''. A negative "start" (offset) trims that many rows off the top of the image instead of moving it up.
+function labelBody(r, rot180, qty, nudge, offsetDots, track) {
+  const po = rot180 ? 'N' : 'I';
+  const down = (nudge.y | 0) + Math.round(offsetDots);
+  const skip = Math.max(0, -down), H = r.H - skip;
+  const bits = skip ? r.bits.subarray(skip * r.BPR) : r.bits, total = bits.length;
+  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n${track ? track + '\n' : ''}^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
+}
 /* designs:end */
 
 const ptToDots = (pt, dpi) => pt * dpi / 72;
@@ -1226,7 +1268,7 @@ const Stocks = {
   list() { return Kit.stocks.cached().sort((a, b) => a.name.localeCompare(b.name)); },
   get(id) { return this.list().find(s => s.id === id) || null; },
   // a preset matches a design whose dots are its millimetres at the true pitch of the design's resolution
-  match(W, H, dpi) { return this.list().find(s => stockMm(s.wMm) && stockMm(s.lMm) && mmToDots(s.wMm, dpi) === W && mmToDots(s.lMm, dpi) === H) || null; }
+  match(W, H, dpi) { return this.list().find(s => presetMatches(s, W, H, dpi)) || null; }
 };
 
 // ---------- the stock preset editor ----------
@@ -1276,15 +1318,74 @@ $('#peSave').addEventListener('click', async () => {
 function stocksChanged() {
   renderPrinterFacts();
   if (App.design) { refreshPrintGate(labelCount()); Editor.refreshLabelTab(); }
+  if (!$('#presetList').classList.contains('hidden')) drawPresetList();
 }
-// The printer reports labels no preset matches: a new preset filled in with the reported printable width and label
-// length (at the reading's true dots per mm), no pitch, every setting the printer's. Saved, it is the loaded stock.
+// A preset is saved from the editor: the open design takes its size when it is linked to it (after asking, once, when
+// elements would fall outside the new label), or is linked to it when its size is already the preset's.
+function afterPresetSave(saved) {
+  const d = App.design;
+  if (!d) return;
+  if (d.stock.presetId === saved.id) Editor.usePresetSize(saved, true);
+  else if (presetMatches(saved, d.stock.W, d.stock.H, d.stock.dpi)) { d.stock.presetId = saved.id; Editor.commit({ fromPanel: true }); }
+}
+// A design linked to a preset of another size than its own: a notice offers the preset's size. Never changes it silently.
+function checkPresetSize() {
+  const d = App.design, p = d && d.stock.presetId ? Stocks.get(d.stock.presetId) : null, t = d && p ? presetSizeNotice(p, d.stock) : '';
+  Kit.notice('presetsize', t ? esc(t) + ' <button class="btn-link use-preset-size">Use the preset\'s new size</button>' + dismissLink('presetsize') : '');
+}
+async function deletePreset(p) {
+  if (!confirm(`Delete the stock preset “${p.name}”? Designs using it keep their size.`)) return;
+  try { await Kit.stocks.remove(p.id); }
+  catch (e) { Kit.notice('preset', 'Preset not deleted: ' + esc(e && e.message ? e.message : 'the bridge refused.') + dismissLink('preset')); return; }
+  Kit.notice('preset', '');
+  const d = App.design;
+  if (d && d.stock.presetId === p.id) { d.stock.presetId = null; Editor.commit({ fromPanel: true }); }
+  stocksChanged();
+}
+// The mm of a preset's size for the list, or 'no size'.
+const presetSizeText = p => (stockMm(p.wMm) && stockMm(p.lMm) ? `${+p.wMm} × ${+p.lMm} mm` : stockMm(p.lMm) ? `${+p.lMm} mm long` : 'no size');
+// Every stored preset, however it is used: Edit and Delete for each, and "Unreadable preset" with Delete for an entry the
+// page cannot use, which stays in the store until it is deleted here.
+let plEntries = [];
+async function drawPresetList() {
+  const rows = $('#plRows');
+  try { plEntries = await Kit.stocks.entries(); }
+  catch (e) { $('#plNote').textContent = 'The presets could not be read: ' + (e && e.message ? e.message : 'the bridge did not answer.'); return; }
+  $('#plNote').textContent = Designs.ready() ? '' : 'Presets cannot be changed: the bridge cannot store them at the moment.';
+  rows.innerHTML = plEntries.length ? plEntries.map((e, i) => e.preset
+    ? `<tr data-i="${i}"><td class="dl-name">${esc(e.preset.name)}</td><td class="num">${esc(presetSizeText(e.preset))}</td><td class="dl-act"><button class="btn" data-act="edit">Edit</button> <button class="btn" data-act="delete">Delete</button></td></tr>`
+    : `<tr data-i="${i}"><td class="dl-name">Unreadable preset</td><td></td><td class="dl-act"><button class="btn" data-act="delete">Delete</button></td></tr>`).join('')
+    : '<tr><td class="muted">No presets yet.</td></tr>';
+}
+function openPresetList() { $('#presetList').classList.remove('hidden'); return drawPresetList(); }
+$('#presetList').addEventListener('click', async e => {
+  const b = e.target.closest('button'), box = $('#presetList');
+  if (e.target === box || (b && b.id === 'plClose')) { box.classList.add('hidden'); return; }
+  const tr = b && b.closest('tr'), en = tr && plEntries[+tr.dataset.i];
+  if (!en) return;
+  if (b.dataset.act === 'edit' && en.preset) { box.classList.add('hidden'); openPresetEditor(en.preset, afterPresetSave); return; }
+  if (b.dataset.act !== 'delete') return;
+  if (en.preset) { await deletePreset(en.preset); drawPresetList(); return; }
+  if (!confirm('Delete this unreadable preset? It cannot be used.')) return;
+  try { await Kit.stocks.removeAt(en.index, en.sig); }
+  catch (err) { Kit.notice('preset', 'Preset not deleted: ' + esc(err && err.message ? err.message : 'the bridge refused.') + dismissLink('preset')); }
+  drawPresetList();
+});
+document.addEventListener('click', e => {
+  if (e.target.closest('.open-presets')) openPresetList();
+  if (e.target.closest('.use-preset-size')) { const d = App.design, p = d && Stocks.get(d.stock.presetId); if (p) Editor.usePresetSize(p, true); }
+  if (e.target.closest('.edit-loaded-preset')) { const p = Kit.loadedStock(); if (p) openPresetEditor(p, afterPresetSave); }
+});
+// The printer reports labels no preset matches: a new preset filled in with the reported printable width (left blank when
+// none is reported) and label length, in mm to 0.01 that give the reported dots back (mmForDots()), no pitch, every
+// setting the printer's. Saved, it is the loaded stock, and the open design is linked to it when its size matches.
 function presetFromPrinter() {
   const r = printerRead();
-  if (!r || !r.wDots || !r.lDots) return;
-  const w = +r.wMm.toFixed(1), l = +r.lMm.toFixed(1);
-  openPresetEditor({ name: `${mmText(w)} × ${mmText(l)} mm`, wMm: w, lMm: l, pitchMm: null, offsetMm: 0,
-                     settings: { darkness: null, speed: null, method: null, tracking: null } });
+  if (!r || !r.lDots) return;
+  const mm = (dots, rmm) => (r.dpi ? mmForDots(dots, r.dpi) : +rmm.toFixed(2));
+  const w = r.wDots ? mm(r.wDots, r.wMm) : null, l = mm(r.lDots, r.lMm);
+  openPresetEditor({ name: w ? `${mmText(w)} × ${mmText(l)} mm` : `${mmText(l)} mm long`, wMm: w, lMm: l, pitchMm: null, offsetMm: 0,
+                     settings: { darkness: null, speed: null, method: null, tracking: null } }, afterPresetSave);
 }
 document.addEventListener('click', e => { if (e.target.closest('.make-preset')) presetFromPrinter(); });
 
@@ -1330,7 +1431,6 @@ function printerRead() {
   const wDots = p.width_dots > 0 ? p.width_dots : 0, lDots = p.length_dots > 0 ? p.length_dots : 0;
   return { dpmm: p.dpmm, dpi, wDots, lDots, wMm: wDots / pitch, lMm: lDots / pitch };
 }
-const mmText = v => (+v.toFixed(1)).toString();
 // Blocking check before printing (fitCheck in the designs block). With no reading nothing is blocked and `checked` is false.
 function checkFit(d) {
   const r = printerRead(), stock = Kit.loadedStock();
@@ -1557,24 +1657,10 @@ function paintBits(canvas, { bits, W, H, BPR }) {
 }
 
 // ---------- ZPL ----------
-function toHex(bits, BPR, H) {
-  const hex = '0123456789ABCDEF'; let s = '';
-  for (let r = 0; r < H; r++) {
-    for (let b = 0; b < BPR; b++) { const v = bits[r * BPR + b]; s += hex[v >> 4] + hex[v & 15]; }
-    s += '\n';
-  }
-  return s;
-}
-function labelZpl(d, values, qty, nudge, offsetDots = 0, tracking = null) {
-  const r = renderBits(d, values);
-  // Orientation, width and gap tracking are sent with every job: the printer does not keep them after a power cycle.
-  // A stock that sets media tracking sends it at the head of the job instead (labelTracking()).
-  const po = d.stock.feed === 'rot180' ? 'N' : 'I';
-  // A negative "start" (offset) trims that many rows off the top of the image instead of moving it up.
-  const down = (nudge.y | 0) + Math.round(offsetDots);
-  const skip = Math.max(0, -down), H = r.H - skip;
-  const bits = skip ? r.bits.subarray(skip * r.BPR) : r.bits, total = bits.length;
-  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n${labelTracking(tracking)}^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
+// Orientation, width and gap tracking are sent with every job. track: the body's media tracking, from Kit.bodyTracking():
+// with no preset loaded the page sends ^MNY as the stand-alone pages did; with one loaded the body sends none.
+function labelZpl(d, values, qty, nudge, offsetDots = 0, track = '') {
+  return labelBody(renderBits(d, values), d.stock.feed === 'rot180', qty, nudge, offsetDots, track);
 }
 
 // ---------- print position ----------
@@ -2116,9 +2202,11 @@ function refreshPrintGate(n) {
   } else { dot = 'err'; text = `<b>Can't print yet:</b> ${esc(fit.why.join(' '))}`; }
   line.className = 'stock-line' + (fit.ok ? '' : ' bad');
   if (Kit.state.stale) text += ' Not confirmed: the last read of the bridge failed.';
-  const offer = r && r.wDots && r.lDots && !Kit.loadedStock() ? ' <button class="btn-link make-preset">Make a stock preset for these labels</button>' : '';
-  line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button>${offer}</span>`;
-  $('#sendLine').textContent = settingsLine(Kit.loadedStock(), App.design.override);
+  const offer = offerPreset(r, Kit.loadedStock()) ? ' <button class="btn-link make-preset">Make a stock preset for these labels</button>' : '';
+  line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button>${offer} <button class="btn-link open-presets">Stock presets…</button></span>`;
+  const loaded = Kit.loadedStock();
+  $('#sendLine').innerHTML = esc(settingsLine(Kit.settingsPlan(loaded ? loaded.settings : undefined, App.design.override), loaded && loaded.name, Kit.bodyTracking(loaded)))
+    + (loaded ? ' <button class="btn-link edit-loaded-preset">Edit</button>' : '');
   $('#nudgeNote').textContent = +trueDpmm(App.design.stock.dpi).toFixed(2);
   const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = printing || !n || !fit.ok;
 }
@@ -2191,8 +2279,8 @@ $('#printBtn').addEventListener('click', async () => {
     if (!fit.ok) return;                                           // blocked: the line above the button gives the reasons
     const stock = Kit.loadedStock();
     const off = Math.round((+(stock && stock.offsetMm) || 0) * trueDpmm(d.stock.dpi));
-    const tracking = stock && stock.settings ? stock.settings.tracking : null;
-    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off, tracking)).join('');   // one job for all the rows, as before
+    const track = Kit.bodyTracking(stock);
+    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off, track)).join('');   // one job for all the rows, as before
     const note = fit.checked ? '' : ' The stock could not be checked.';
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
     // the page has just refreshed; when that read failed the kit asks again itself
@@ -3101,9 +3189,10 @@ Object.assign(Editor, {
     $('#stockPreset').value = p ? p.id : '';
     $('#labelW').value = mmText(designMm(d).w); $('#labelL').value = mmText(designMm(d).l);
     $('#presetEdit').disabled = $('#presetDelete').disabled = !p;
+    checkPresetSize();
     $('#presetNote').textContent = p
       ? (p.pitchMm > p.lMm ? `Tags are ${+p.pitchMm} mm gap to gap; ${+p.lMm} mm is printable and the rest is tail. ` : '')
-        + (+p.offsetMm ? `Printing starts ${+p.offsetMm} mm from the top. ` : '') + settingsLine(p, null) + ' Editing the preset changes it for every design that uses it.'
+        + (+p.offsetMm ? `Printing starts ${+p.offsetMm} mm from the top. ` : '') + settingsLine(Kit.settingsPlan(p.settings, null), p.name) + ' Editing the preset changes it for every design that uses it: this design takes the new size at once, and another design is offered it when opened.'
       : 'Custom size. Save it as a preset to record the pitch, where printing starts and the print settings.';
     const ov = d.override || {};
     $('#ovDarkness').value = ov.darkness == null ? '' : ov.darkness; $('#ovSpeed').value = ov.speed == null ? '' : ov.speed;
@@ -3112,42 +3201,46 @@ Object.assign(Editor, {
     $('#designName').value = d.name; $('#designFileName').textContent = fileNameFor(d);
     $('#labelDots').textContent = `${W} × ${H} dots at ${d.stock.dpi} dpi`;
   },
+  relayoutLabel() { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); },
+  // The design takes the size of preset p and is linked to it. With elements that would fall outside the new label, and
+  // ask set, the user is asked once; declining leaves the design as it is, linked, with the notice offering the size.
+  usePresetSize(p, ask) {
+    const st = this.d.stock, W = mmToDots(p.wMm, st.dpi), H = mmToDots(p.lMm, st.dpi);
+    if (W > DESIGN_DOTS_MAX || H > DESIGN_DOTS_MAX) { Kit.notice('labelsize', esc(labelLimitSentence(st.dpi)) + dismissLink('labelsize')); return false; }
+    const out = elementsOutside(this.d.elements, W, H);
+    if (ask && out && !confirm(`${out} element${out === 1 ? '' : 's'} would fall outside the label at its new size, ${mmText(p.wMm)} × ${mmText(p.lMm)} mm. Resize this design anyway?`)) { checkPresetSize(); return false; }
+    Kit.notice('labelsize', '');
+    st.W = Math.max(1, W); st.H = Math.max(1, H); st.presetId = p.id; this.relayoutLabel();
+    return true;
+  },
   wireLabelTab() {
-    const relayout = () => { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); };
+    const relayout = () => this.relayoutLabel();
     // the size is typed in mm and kept in dots, from the true pitch; an unchanged side keeps its dots
     // a side over DESIGN_DOTS_MAX is refused with a sentence, and nothing changes
-    const setSize = (w, l) => {
+    // presetId: the preset the size comes from, set only once the size is accepted (else the size's own match, if any)
+    const setSize = (w, l, presetId) => {
       const st = this.d.stock, W = w ? mmToDots(w, st.dpi) : st.W, H = l ? mmToDots(l, st.dpi) : st.H;
       if (W > DESIGN_DOTS_MAX || H > DESIGN_DOTS_MAX) { Kit.notice('labelsize', esc(labelLimitSentence(st.dpi)) + dismissLink('labelsize')); this.refreshLabelTab(); return; }
       Kit.notice('labelsize', '');
-      st.W = Math.max(1, W); st.H = Math.max(1, H); const m = Stocks.match(st.W, st.H, st.dpi); st.presetId = m ? m.id : null; relayout();
+      st.W = Math.max(1, W); st.H = Math.max(1, H);
+      if (presetId) st.presetId = presetId; else { const m = Stocks.match(st.W, st.H, st.dpi); st.presetId = m ? m.id : null; }
+      relayout();
     };
     $('#stockPreset').addEventListener('change', e => {
       const p = Stocks.get(e.target.value);
       if (!p) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); this.refreshLabelTab(); return; }
-      this.d.stock.presetId = p.id; setSize(p.wMm, p.lMm);
+      setSize(p.wMm, p.lMm, p.id);
     });
     $('#labelW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(v, 0); });
     $('#labelL').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(0, v); });
     // a new preset starts from the design's own size; once saved the design is linked to it
     $('#presetNew').addEventListener('click', () => {
-      const d = this.d, mm = designMm(d);
-      openPresetEditor({ name: '', wMm: +mm.w.toFixed(2), lMm: +mm.l.toFixed(2), pitchMm: null, offsetMm: 0, settings: {} }, p => {
-        if (App.design !== d) return;
-        const m = Stocks.match(d.stock.W, d.stock.H, d.stock.dpi);
-        if (m && m.id === p.id && d.stock.presetId !== p.id) { d.stock.presetId = p.id; this.commit({ fromPanel: true }); }
-      });
+      const mm = designMm(this.d);
+      openPresetEditor({ name: '', wMm: +mm.w.toFixed(2), lMm: +mm.l.toFixed(2), pitchMm: null, offsetMm: 0, settings: {} }, afterPresetSave);
     });
-    $('#presetEdit').addEventListener('click', () => { const p = this.currentPreset(); if (p) openPresetEditor(p); });
-    $('#presetDelete').addEventListener('click', async () => {
-      const p = this.currentPreset(); if (!p) return;
-      if (!confirm(`Delete the stock preset “${p.name}”? Designs using it keep their size.`)) return;
-      try { await Kit.stocks.remove(p.id); }
-      catch (e) { Kit.notice('preset', 'Preset not deleted: ' + esc(e && e.message ? e.message : 'the bridge refused.') + dismissLink('preset')); return; }
-      Kit.notice('preset', '');
-      if (this.d.stock.presetId === p.id) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); }
-      stocksChanged();
-    });
+    $('#presetEdit').addEventListener('click', () => { const p = this.currentPreset(); if (p) openPresetEditor(p, afterPresetSave); });
+    $('#presetDelete').addEventListener('click', () => { const p = this.currentPreset(); if (p) deletePreset(p); });
+    $('#presetAll').addEventListener('click', openPresetList);
     // the design's own darkness and speed: blank is the stock's; a value outside the range is refused with a sentence
     const ovField = (sel, key, lo, hiOf, what) => $(sel).addEventListener('change', e => {
       const t = e.target.value.trim(), hi = hiOf(), n = /^\d+$/.test(t) ? Number(t) : NaN;
@@ -3167,8 +3260,8 @@ Object.assign(Editor, {
         Kit.notice('labelsize', esc(labelLimitSentence(nd)) + dismissLink('labelsize')); e.target.value = String(st.dpi); return;
       }
       st.W = clampDots(st.W * k); st.H = clampDots(st.H * k);          // the same millimetres at the other pitch
-      const ov = this.d.override;
-      if (ov && ov.speed !== null && ov.speed > speedMax(nd === 300 ? 12 : 8)) {   // too fast at the new resolution: the stock's
+      const ov = this.d.override, at = overrideAtDpi(ov, nd);
+      if (at.reset) {   // too fast at the new resolution: the stock's
         Kit.notice('override', esc(`This design's print speed ${ov.speed} is too fast at ${nd} dpi, so it now uses the stock's setting.`) + dismissLink('override'));
         ov.speed = null;
       }

@@ -6,6 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
+const { settingsPlan, bodyTracking } = createRequire(import.meta.url)('../firmware/main/pages/kit.js');
 
 const page = readFileSync(new URL('../firmware/main/pages/designer.html', import.meta.url), 'utf8');
 const block = page.match(/\/\* geometry:begin \*\/([\s\S]*?)\/\* geometry:end \*\//);
@@ -17,7 +19,8 @@ const ctx = vm.createContext({});
 const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
   applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem, mergeRows, planIndexWrite,
-  listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, labelTracking, presetFormOf, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
+  listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, presetFormOf, presetMatches, mmForDots, elementsOutside,
+  presetSizeNotice, labelBody, toHex, offerPreset, overrideAtDpi, mmText, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
   utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
 const CtxObject = vm.runInContext('Object', ctx);
@@ -780,28 +783,55 @@ test('the preset editor: a preset shown in the form and read back is the same pr
     { id: 'a', name: 'a', wMm: '', lMm: '20', pitchMm: '', offsetMm: '0', darkness: '', speed: '', method: '', tracking: '' });
 });
 
+// the line is built from the kit's own plan, as the page does: Kit.settingsPlan() with the printer's dots per mm
+const line = (stock, override, dpmm = null) => D.settingsLine(settingsPlan(stock ? stock.settings : undefined, override, dpmm), stock && stock.name, bodyTracking(stock));
 test('what will be sent: one line naming the settings and where each comes from', () => {
   const none = { darkness: null, speed: null, method: null, tracking: null };
   const tag = { id: 't', name: 'Tags 24 x 27', settings: { ...none, darkness: 18, speed: 3 } };
-  assert.equal(D.settingsLine(null, null), "The printer's own settings.");
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: none }, { darkness: null, speed: null }), "The printer's own settings.");
-  assert.equal(D.settingsLine(tag, { darkness: null, speed: null }), 'Darkness 18, speed 3 from stock “Tags 24 x 27”.');
+  assert.equal(line(null, null), "The printer's own settings. Each label also sets ^MNY, gap or notch tracking.");
+  assert.equal(line({ id: 'x', name: 'X', settings: none }, { darkness: null, speed: null }), "The printer's own settings.");
+  assert.equal(line(tag, { darkness: null, speed: null }), 'Darkness 18, speed 3 from stock “Tags 24 x 27”.');
   // the design's darkness replaces the stock's
-  assert.equal(D.settingsLine(tag, { darkness: 25, speed: null }), 'Darkness 25 from this design; speed 3 from stock “Tags 24 x 27”.');
-  assert.equal(D.settingsLine(null, { darkness: null, speed: 2 }), 'Speed 2 from this design.');
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, method: 'T', tracking: 'M' } }, null), 'Thermal transfer, black mark tracking from stock “X”.');
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, method: 'D', tracking: 'Y' } }, null), 'Direct thermal, gap or notch tracking from stock “X”.');
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, tracking: 'N' } }, null), 'Continuous media from stock “X”.');
-  // values the kit would not send are not named: the kit's rule, darkness 0 to 30 and speed 2 to 14
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, darkness: 31, speed: 15 } }, { darkness: null, speed: null }), "The printer's own settings.");
-  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, darkness: 0 } }, null), 'Darkness 0 from stock “X”.');
+  assert.equal(line(tag, { darkness: 25, speed: null }), 'Darkness 25 from this design; speed 3 from stock “Tags 24 x 27”.');
+  assert.equal(line(null, { darkness: null, speed: 2 }), 'Speed 2 from this design. Each label also sets ^MNY, gap or notch tracking.');
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, method: 'T', tracking: 'M' } }, null), 'Thermal transfer, black mark tracking from stock “X”.');
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, method: 'D', tracking: 'Y' } }, null), 'Direct thermal, gap or notch tracking from stock “X”.');
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, tracking: 'N' } }, null), 'Continuous media from stock “X”.');
+  // values the kit would not send are not named: darkness 0 to 30
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, darkness: 31 } }, { darkness: null, speed: null }), "The printer's own settings.");
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, darkness: 0 } }, null), 'Darkness 0 from stock “X”.');
 });
 
-test('the label body leaves media tracking to the stock when the stock sets it', () => {
-  // the job's head carries ^MN from the stock's settings; a ^MNY in the label would undo it
-  assert.equal(D.labelTracking(null), '^MNY\n');
-  assert.equal(D.labelTracking(undefined), '^MNY\n');
-  for (const t of ['Y', 'M', 'N']) assert.equal(D.labelTracking(t), '');
+test('what will be sent: a speed above the printer\'s range is not named as sent, and the line says why', () => {
+  const none = { darkness: null, speed: null, method: null, tracking: null };
+  const fast = { id: 'x', name: 'X', settings: { ...none, speed: 5 } };
+  assert.equal(line(fast, null, 12), "The printer's own settings. Speed 5 is above this printer's range, so the printer's own speed is used.");
+  assert.equal(line(fast, null, 8), 'Speed 5 from stock “X”.');
+  assert.equal(line({ ...fast, settings: { ...none, darkness: 9, speed: 5 } }, null, 12), "Darkness 9 from stock “X”. Speed 5 is above this printer's range, so the printer's own speed is used.");
+  // the line and the kit's plan agree: what the line names is what the head of the job sends
+  assert.equal(settingsPlan(fast.settings, null, 12).zpl, '');
+  assert.equal(settingsPlan(fast.settings, null, 8).zpl, '^XA^PR5^XZ');
+});
+
+// a rendered label of 16 x 2 dots (BPR 2), rows 0xFF00 and 0x00FF
+const rendered = { W: 16, H: 2, BPR: 2, bits: new Uint8Array([0xFF, 0x00, 0x00, 0xFF]) };
+test('the label body leaves media tracking to the stock whenever a preset is loaded', () => {
+  const body = track => D.labelBody(rendered, false, 3, { x: 0, y: 0 }, 0, track);
+  const head = '^XA\n^POI\n^PW16\n^LH0,0\n';
+  const tail = '^FO0,0^GFA,4,4,2,\nFF00\n00FF\n^FS\n^PQ3,0,1,Y\n^XZ\n';
+  // no stock preset: ^MNY, as the stand-alone pages sent
+  assert.equal(body(bodyTracking(null)), head + '^MNY\n' + tail);
+  // a stock with tracking M: the body has no ^MN (the head of the job has ^MNM)
+  const m = { settings: { darkness: null, speed: null, method: null, tracking: 'M' } };
+  assert.equal(body(bodyTracking(m)), head + tail);
+  assert.equal(settingsPlan(m.settings, null, 8).zpl, '^XA^MNM^XZ');
+  // a stock with tracking unset: none either, the printer's own setting stands
+  assert.equal(body(bodyTracking({ settings: { ...m.settings, tracking: null } })), head + tail);
+  assert.equal(body(bodyTracking({ settings: { ...m.settings, tracking: 'Y' } })).includes('^MN'), false);
+  // rotated 180 degrees sends ^PON; a negative start trims rows off the top
+  assert.equal(D.labelBody(rendered, true, 1, { x: 0, y: 0 }, 0, '').startsWith('^XA\n^PON\n'), true);
+  assert.equal(D.labelBody(rendered, false, 1, { x: 0, y: 0 }, -1, '').includes('^LH0,0\n^FO0,0^GFA,2,2,2,\n00FF\n^FS'), true);
+  assert.equal(D.toHex(new Uint8Array([0xAB]), 1, 1), 'AB\n');
 });
 
 test('a design\'s print setting override is checked by the sanitiser, and kept in its file', () => {
@@ -823,4 +853,48 @@ test('a design\'s print setting override is checked by the sanitiser, and kept i
   const dz = D.normaliseDesign(d({ darkness: 25, speed: 3 }));
   same(D.designFile(dz).override, { darkness: 25, speed: 3 });
   same(D.parseDesignFile(JSON.stringify(D.designFile(dz))).design.override, { darkness: 25, speed: 3 });
+});
+
+test('a preset made from the printer: millimetres to 0.01 that give the reported dots back', () => {
+  // 300 dpi is 300 / 25.4 dots per mm; 203 dpi is taken as 8 dots per mm (trueDpmm). Each value is dots / pitch, by hand:
+  // 709 / 11.811 = 60.029 -> 60.03; 472 / 11.811 = 39.963 -> 39.96; 1280 / 11.811 = 108.373 -> 108.37; 237 / 11.811 = 20.066 -> 20.07
+  assert.equal(D.mmForDots(709, 300), 60.03);
+  assert.equal(D.mmForDots(472, 300), 39.96);
+  assert.equal(D.mmForDots(1280, 300), 108.37);
+  assert.equal(D.mmForDots(237, 300), 20.07);
+  // 480 / 8 = 60; 160 / 8 = 20
+  assert.equal(D.mmForDots(480, 203), 60);
+  assert.equal(D.mmForDots(160, 203), 20);
+  // and, for every length the printer can report, the millimetres give the dots back
+  for (const dpi of [203, 300]) for (let dots = 16; dots <= 1300; dots++) assert.equal(D.mmToDots(D.mmForDots(dots, dpi), dpi), dots, `${dots} at ${dpi}`);
+  // the preset then matches a design of that size
+  assert.equal(D.presetMatches({ wMm: 60.03, lMm: 39.96 }, 709, 472, 300), true);
+  assert.equal(D.presetMatches({ wMm: 60.03, lMm: 39.96 }, 709, 471, 300), false);
+  assert.equal(D.presetMatches({ wMm: null, lMm: 39.96 }, 709, 472, 300), false);
+});
+
+test('the offer to make a preset needs a reported length, not a width', () => {
+  assert.equal(D.offerPreset({ wDots: 709, lDots: 472 }, null), true);
+  assert.equal(D.offerPreset({ wDots: 0, lDots: 472 }, null), true);       // no width: the form leaves it blank
+  assert.equal(D.offerPreset({ wDots: 709, lDots: 0 }, null), false);
+  assert.equal(D.offerPreset(null, null), false);
+  assert.equal(D.offerPreset({ wDots: 709, lDots: 472 }, { id: 'a' }), false);   // a preset is loaded
+});
+
+test('a change of resolution resets a design speed that is too fast for it', () => {
+  assert.deepEqual(plain(D.overrideAtDpi({ darkness: null, speed: 5 }, 300)), { speed: null, reset: true });   // 4 is the most at 300 dpi
+  assert.deepEqual(plain(D.overrideAtDpi({ darkness: null, speed: 5 }, 203)), { speed: 5, reset: false });
+  assert.deepEqual(plain(D.overrideAtDpi({ darkness: null, speed: 4 }, 300)), { speed: 4, reset: false });
+  assert.deepEqual(plain(D.overrideAtDpi({ darkness: null, speed: null }, 300)), { speed: null, reset: false });
+  assert.deepEqual(plain(D.overrideAtDpi(null, 300)), { speed: null, reset: false });
+});
+
+test('a linked preset of another size is offered, never applied silently', () => {
+  const p = { name: 'Tags', wMm: 20, lMm: 60 };
+  assert.equal(D.presetSizeNotice(p, { dpi: 203, W: 160, H: 480 }), '');                      // 20 x 8 = 160, 60 x 8 = 480
+  assert.equal(D.presetSizeNotice(p, { dpi: 203, W: 161, H: 480 }), '');                      // one dot is a rounding
+  assert.equal(D.presetSizeNotice(p, { dpi: 203, W: 160, H: 400 }), 'The preset “Tags” is now 20 × 60 mm. This design is 20 × 50 mm.');
+  assert.equal(D.presetSizeNotice({ name: 'x', wMm: null, lMm: 60 }, { dpi: 203, W: 1, H: 1 }), '');
+  assert.equal(D.elementsOutside([{ x: 0, y: 0, w: 100, h: 50 }, { x: 150, y: 0, w: 20, h: 10 }], 160, 480), 1);   // 150 + 20 = 170 > 160
+  assert.equal(D.elementsOutside([{ x: 0, y: 0, w: 160, h: 480 }], 160, 480), 0);
 });

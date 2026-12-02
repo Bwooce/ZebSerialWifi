@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
+const { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
   STOCK_NAME_MAX } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
@@ -432,4 +432,123 @@ test('Kit.stocks: save cleans the preset, makes its id, and writes the whole lis
   const puts = calls.filter((c) => c.key === 'PUT /api/store/stocks/all').length;
   await assert.rejects(kit.stocks.save({ id: 'a b', name: 'x' }), /not a stock preset/);
   eq(calls.filter((c) => c.key === 'PUT /api/store/stocks/all').length, puts);
+});
+
+// ---- Task 3.4 fix round 1: body tracking, speed held to the printer, the preset list, the notice
+test('bodyTracking: ^MNY only with no preset loaded', () => {
+  eq(bodyTracking(null), '^MNY');
+  eq(bodyTracking(undefined), '^MNY');
+  eq(bodyTracking({ settings: { ...none, tracking: 'M' } }), '');      // set: the head of the job carries it
+  eq(bodyTracking({ settings: { ...none, tracking: 'Y' } }), '');
+  eq(bodyTracking({ settings: { ...none, tracking: null } }), '');     // unset: the printer's own setting stands
+  eq(bodyTracking({}), '');
+});
+
+test('printSpeedMax: 4 at 12 dots/mm, 6 otherwise, 6 with no reading', () => {
+  eq(printSpeedMax(12), 4); eq(printSpeedMax(8), 6); eq(printSpeedMax(24), 6); eq(printSpeedMax(null), 6);
+});
+
+test('settingsPlan: speed above the printer\'s range is left out and said so', () => {
+  const st = { darkness: 9, speed: 5, method: 'D', tracking: 'M' };
+  const at12 = settingsPlan(st, null, 12);
+  eq(at12.zpl, '~SD09^XA^MTD^MNM^XZ');
+  assert.deepEqual(at12.parts.map((x) => x.text), ['darkness 9', 'direct thermal', 'black mark tracking']);
+  assert.deepEqual(at12.dropped, ["Speed 5 is above this printer's range, so the printer's own speed is used."]);
+  const at8 = settingsPlan(st, null, 8);
+  eq(at8.zpl, '~SD09^XA^MTD^MNM^PR5^XZ');
+  assert.deepEqual(at8.dropped, []);
+  assert.deepEqual(at8.parts.map((x) => x.text), ['darkness 9', 'direct thermal', 'black mark tracking', 'speed 5']);
+  eq(settingsPlan({ ...none, speed: 4 }, null, 12).zpl, '^XA^PR4^XZ');
+  eq(settingsPlan({ ...none, speed: 6 }, null, 8).zpl, '^XA^PR6^XZ');
+  eq(settingsPlan({ ...none, speed: 7 }, null, 8).zpl, '');
+  eq(settingsPlan({ ...none, speed: 6 }, null, null).zpl, '^XA^PR6^XZ');   // no reading: 2 to 6
+  eq(settingsPlan({ ...none, speed: 7 }, null, null).zpl, '');
+  eq(settingsPlan({ ...none, speed: 1 }, null, 8).zpl, '');
+  assert.match(settingsPlan({ ...none, speed: 1 }, null, 8).dropped[0], /^Speed 1 is below/);
+  // an override replaces the preset's speed, and a too-fast override is left out, not replaced by the preset's
+  const o = settingsPlan({ ...none, speed: 3 }, { speed: 5 }, 12);
+  eq(o.zpl, ''); eq(o.dropped.length, 1);
+  const o2 = settingsPlan({ ...none, speed: 5 }, { speed: 3 }, 12);
+  eq(o2.zpl, '^XA^PR3^XZ'); assert.deepEqual(o2.parts, [{ text: 'speed 3', from: 'override' }]);
+  // a stored preset keeps its value: the old two-argument form still takes 2 to 14
+  eq(settingsZpl({ ...none, speed: 5 }), '^XA^PR5^XZ');
+});
+
+test('Kit.print: speed 5 is sent to an 8 dots/mm printer and left out for a 12 dots/mm one', async () => {
+  const send = async (dpmm) => {
+    const printer = { age_ms: 5, dpmm, true_dpmm: dpmm === 12 ? 11.81 : 7.99, width_dots: 600, length_dots: 237, length_dmm: 201, media: 'N' };
+    const { kit, calls } = rig(base({ 'GET /api/labels': { status: 200, body: LABELS({ printer }) }, 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+    await kit.init({ slug: 'cable' });
+    await kit.print('^XA^XZ', { settings: { ...none, speed: 5 } });
+    return calls.find((c) => c.key === 'POST /pstprnt').body;
+  };
+  eq(await send(8), '^XA^PR5^XZ^XA^XZ');
+  eq(await send(12), '^XA^XZ');
+});
+
+test('Kit.print: the design\'s override replaces the preset\'s darkness', async () => {
+  const { kit, calls } = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+  await kit.init({ slug: 'designer' });
+  await kit.print('^XA^XZ', { settings: { ...none, darkness: 9, tracking: 'M' }, override: { darkness: 21, speed: null } });
+  eq(calls.find((c) => c.key === 'POST /pstprnt').body, '~SD21^XA^MNM^XZ^XA^XZ');
+});
+
+const STORED = [{ id: 'a', name: 'A', wMm: 20, lMm: 20, pitchMm: null, offsetMm: 0, settings: { ...none } }, { id: 'junk', mystery: 1 }, 'text', { id: 'b', name: 'B', lMm: 60 }];
+function stockRig(extra = {}) {
+  let stored = JSON.stringify(STORED);
+  const r = rig(base({ 'GET /api/store/stocks/all': () => ({ status: 200, body: stored }),
+    'PUT /api/store/stocks/all': (o) => { stored = o.body; return { status: 200 }; }, ...extra }));
+  return { ...r, get stored() { return JSON.parse(stored); } };
+}
+
+test('Kit.stocks.save and remove write back every entry they did not touch, as stored', async () => {
+  const r = stockRig();
+  await r.kit.init({ slug: 'designer' });
+  eq(r.kit.stocks.cached().length, 3);                                 // 'junk' keeps an id, so it is a preset; 'text' is dropped
+  await r.kit.stocks.save({ id: 'a', name: 'A2', wMm: 20, lMm: 20 });
+  const after = r.stored;
+  eq(after.length, 4);
+  eq(after[0].name, 'A2');
+  assert.deepEqual(after[1], { id: 'junk', mystery: 1 });              // untouched, with its unknown key
+  eq(after[2], 'text');
+  await r.kit.stocks.remove('b');
+  assert.deepEqual(r.stored.map((x) => (typeof x === 'object' ? x.id : x)), ['a', 'junk', 'text']);
+  await r.kit.stocks.remove('nope');                                    // nothing to remove: nothing else changes
+  eq(r.stored.length, 3);
+});
+
+test('Kit.stocks.entries and removeAt: an unreadable entry is listed and can be deleted', async () => {
+  const r = stockRig();
+  await r.kit.init({ slug: 'designer' });
+  const list = await r.kit.stocks.entries();
+  assert.deepEqual(list.map((e) => e.preset && e.preset.id), ['a', 'junk', null, 'b']);
+  const bad = list[2];
+  await r.kit.stocks.removeAt(bad.index, bad.sig);
+  assert.deepEqual(r.stored.map((x) => (typeof x === 'object' ? x.id : x)), ['a', 'junk', 'b']);
+  await assert.rejects(r.kit.stocks.removeAt(2, bad.sig), /changed/);   // index 2 is now 'b'
+  eq(r.stored.length, 3);
+});
+
+test('the stock notice: deleting or editing the loaded preset is not a change of roll', async () => {
+  let len = 201;
+  const r = stockRig({ 'GET /api/labels': () => ({ status: 200, body: LABELS({ printer: { age_ms: 5, dpmm: 12, true_dpmm: 11.81, width_dots: 600, length_dots: 237, length_dmm: len, media: 'N' } }) }) });
+  await r.kit.init({ slug: 'designer' });
+  eq(r.kit.loadedStock().id, 'a');                                      // a 20 mm preset against 20.1 mm
+  eq(r.kit.state.stockChanged, false);
+  await r.kit.stocks.remove('a');
+  await r.kit.refresh({});
+  eq(r.kit.loadedStock(), null);
+  eq(r.kit.state.stockChanged, false);                                  // the same roll, the preset gone
+  len = 400;                                                            // a real change of roll
+  await r.kit.refresh({});
+  eq(r.kit.state.stockChanged, true);
+});
+
+test('the stock notice: editing the preset out of its match is not a change of roll', async () => {
+  const r = stockRig();
+  await r.kit.init({ slug: 'designer' });
+  await r.kit.stocks.save({ id: 'a', name: 'A', wMm: 20, lMm: 30 });    // 30 mm no longer matches 20.1 mm
+  await r.kit.refresh({});
+  eq(r.kit.loadedStock(), null);
+  eq(r.kit.state.stockChanged, false);
 });

@@ -22,7 +22,8 @@ const STOCK_MM_MAX = 1500;        /* a preset's width, length or pitch, in mm */
 const STOCK_OFFSET_MIN_MM = -2;   /* where the printable area starts, from the top of the tag */
 const STOCK_OFFSET_MAX_MM = 20;
 const DARKNESS_MIN = 0, DARKNESS_MAX = 30;        /* ~SD */
-const SPEED_MIN = 2, SPEED_MAX = 14;              /* ^PR; the pages hold presets to the printer's own range */
+const SPEED_MIN = 2, SPEED_MAX = 14;              /* ^PR; what a stored preset may hold (the cleaner's range) */
+const PRINT_SPEED_MAX = 6, PRINT_SPEED_MAX_12DPMM = 4;   /* ^PR the printer takes: 2 to 6, and 2 to 4 at 12 dots/mm */
 const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 
 /* A number from an integer or a plain decimal integer string (form fields); NaN for anything else ('9.5', '0x10', '1e1'). */
@@ -76,22 +77,61 @@ function cleanStock(raw) {
   };
 }
 
-/* ZPL for the print settings. Darkness is a tilde command and goes before ^XA. Nothing is saved in the printer. */
-function settingsZpl(settings, override) {
+const METHOD_WORDS = { D: 'direct thermal', T: 'thermal transfer' };
+const TRACKING_WORDS = { Y: 'gap or notch tracking', M: 'black mark tracking', N: 'continuous media' };
+
+/* The fastest ^PR the printer takes: 4 at 12 dots/mm, else 6; with no reading (null) 6. */
+function printSpeedMax(dpmm) {
+  return dpmm === 12 ? PRINT_SPEED_MAX_12DPMM : PRINT_SPEED_MAX;
+}
+
+/*
+ * What a job's head sends, and what it leaves out, from the stock's settings with the override in their place.
+ * speedMax is the highest speed that goes out. Returns { zpl, parts, dropped }: parts is [{ text, from }] for each
+ * setting sent (from is 'override' or 'settings'), dropped is a sentence for each speed left out for being outside the
+ * range, so the printer's own speed stands. A setting that is not a number in its range is simply not sent.
+ */
+function planSettings(settings, override, speedMax) {
   const s = Object.assign({}, settings || {});
   const o = override || {};
+  const from = {};
   for (const k of ['darkness', 'speed', 'method', 'tracking']) {
-    if (hasOverride(k, o[k])) s[k] = o[k];
+    from[k] = 'settings';
+    if (hasOverride(k, o[k])) { s[k] = o[k]; from[k] = 'override'; }
   }
   const dark = toNum(s.darkness);
   const speed = toNum(s.speed);
+  const parts = [], dropped = [];
   let out = '';
-  if (inRange(dark, DARKNESS_MIN, DARKNESS_MAX)) out += '~SD' + (dark < 10 ? '0' : '') + dark;
+  if (inRange(dark, DARKNESS_MIN, DARKNESS_MAX)) { out += '~SD' + (dark < 10 ? '0' : '') + dark; parts.push({ text: 'darkness ' + dark, from: from.darkness }); }
   let inner = '';
-  if (s.method === 'D' || s.method === 'T') inner += '^MT' + s.method;
-  if (s.tracking === 'Y' || s.tracking === 'M' || s.tracking === 'N') inner += '^MN' + s.tracking;
-  if (inRange(speed, SPEED_MIN, SPEED_MAX)) inner += '^PR' + speed;
-  return inner ? out + '^XA' + inner + '^XZ' : out;
+  if (s.method === 'D' || s.method === 'T') { inner += '^MT' + s.method; parts.push({ text: METHOD_WORDS[s.method], from: from.method }); }
+  if (s.tracking === 'Y' || s.tracking === 'M' || s.tracking === 'N') { inner += '^MN' + s.tracking; parts.push({ text: TRACKING_WORDS[s.tracking], from: from.tracking }); }
+  if (inRange(speed, SPEED_MIN, speedMax)) { inner += '^PR' + speed; parts.push({ text: 'speed ' + speed, from: from.speed }); }
+  else if (Number.isInteger(speed)) {
+    dropped.push('Speed ' + speed + " is " + (speed > speedMax ? 'above' : 'below') + " this printer's range, so the printer's own speed is used.");
+  }
+  return { zpl: inner ? out + '^XA' + inner + '^XZ' : out, parts: parts, dropped: dropped };
+}
+
+/* ZPL for the print settings. Darkness is a tilde command and goes before ^XA. Nothing is saved in the printer. Speed
+ * is held to a preset's range (SPEED_MAX); a print holds it to the printer's (settingsPlan). */
+function settingsZpl(settings, override) {
+  return planSettings(settings, override, SPEED_MAX).zpl;
+}
+
+/* The head of a print job for a printer of dpmm dots/mm (null: not read): { zpl, parts, dropped }. */
+function settingsPlan(settings, override, dpmm) {
+  return planSettings(settings, override, printSpeedMax(dpmm));
+}
+
+/*
+ * The media tracking a label body carries. With no stock preset loaded the body sends ^MNY, as the stand-alone pages
+ * did. With one loaded the body sends none, whatever its tracking: a set one is at the head of the job, and an unset
+ * one leaves the printer's own setting in force.
+ */
+function bodyTracking(stock) {
+  return stock ? '' : '^MNY';
 }
 
 /* The preset nearest to lengthMm within STOCK_MATCH_MM, comparing pitchMm when it is a number, else lMm. */
@@ -241,7 +281,8 @@ function createKit(env) {
   /*
    * The loaded stock is the preset matching the reading. The page works with the one loaded at its first reading (or,
    * with no matching preset, the first length). The notice shows when the loaded stock differs from that one (see
-   * stockChanged) and `/` would not choose this page.
+   * stockChanged) and `/` would not choose this page. A save or delete through Kit.stocks starts the comparison again
+   * from the loaded stock as it then is, so editing or deleting the preset does not look like a change of roll.
    */
   function stockNotice() {
     const len = lengthMm();
@@ -249,6 +290,7 @@ function createKit(env) {
     const cur = Kit.loadedStock();
     if (!work) work = { id: cur ? cur.id : null, len: len };
     const changed = stockChanged(work, cur, len);
+    st.stockChanged = changed;
     if (changed && st.home !== slug) {
       Kit.notice('stock', 'The labels in the printer have changed (now ' + len.toFixed(1) +
         ' mm long). <a href="/">Open the page for these labels</a>.');
@@ -304,10 +346,11 @@ function createKit(env) {
   }
 
   function redraw() {
-    if (!doc) return;
-    drawLinks();
-    drawFacts();
-    storeNotice();
+    if (doc) {
+      drawLinks();
+      drawFacts();
+      storeNotice();
+    }
     stockNotice();
   }
 
@@ -426,48 +469,92 @@ function createKit(env) {
     }
   };
 
-  function putStocks(arr) {
-    return Kit.store.put(STOCK_COLL, STOCK_ITEM, arr).then(function () { stockCache = arr; });
+  /* A stored list read through cleanStock(): an unusable preset, or a second with the same id, is dropped. */
+  function cleanList(raw) {
+    const seen = {};
+    return (Array.isArray(raw) ? raw : []).map(cleanStock).filter(function (x) {
+      if (!x || seen['=' + x.id]) return false;
+      seen['=' + x.id] = true;
+      return true;
+    });
+  }
+  function rawId(e) { const id = own(e, 'id'); return typeof id === 'string' ? id : null; }
+
+  /* The stored array as it is. A save or a delete changes one entry of it and writes every other entry back as stored,
+   * so an entry cleanStock() would drop (damaged, or from a newer page) stays until someone deletes it. */
+  function readRaw() {
+    return Kit.store.get(STOCK_COLL, STOCK_ITEM).then(function (v) {
+      const raw = Array.isArray(v) ? v : [];
+      stockCache = cleanList(raw);
+      return raw;
+    });
   }
 
-  /* Presets are read through cleanStock(): an unusable one, or a second with the same id, is dropped. */
+  /* Writes the raw array; the cache is what the page reads from it, and the stock-change comparison starts again. */
+  function putStocks(raw) {
+    return Kit.store.put(STOCK_COLL, STOCK_ITEM, raw).then(function () {
+      stockCache = cleanList(raw);
+      work = null;
+      stockNotice();
+    });
+  }
+
   Kit.stocks = {
     list: function () {
       if (notReady()) return Promise.resolve([]);
-      return Kit.store.get(STOCK_COLL, STOCK_ITEM).then(function (v) {
-        const seen = {};
-        stockCache = (Array.isArray(v) ? v : []).map(cleanStock).filter(function (x) {
-          if (!x || seen['=' + x.id]) return false;
-          seen['=' + x.id] = true;
-          return true;
-        });
-        return stockCache.slice();
-      });
+      return readRaw().then(function () { return stockCache.slice(); });
     },
     /* The presets as last read or written, without asking the bridge. */
     cached: function () { return stockCache.slice(); },
+    /* Every stored entry, read now: [{ index, preset, sig }]. preset is null for one the kit cannot use (unreadable or a
+     * repeated id); sig names that entry for removeAt(). */
+    entries: function () {
+      if (notReady()) return Promise.resolve([]);
+      return readRaw().then(function (raw) {
+        const seen = {};
+        return raw.map(function (e, i) {
+          const c = cleanStock(e);
+          const ok = c && !seen['=' + c.id];
+          if (ok) seen['=' + c.id] = true;
+          return { index: i, preset: ok ? c : null, sig: JSON.stringify(e) };
+        });
+      });
+    },
     /* Read, put in by id (a new id from the name when it has none), written; resolves the preset as stored. */
     save: function (s) {
-      return Kit.stocks.list().then(function (all) {
+      return readRaw().then(function (raw) {
         const p = cleanStock(Object.assign({}, s, {
-          id: s && s.id ? s.id : makeStockId(s && s.name, all.map(function (x) { return x.id; }))
+          id: s && s.id ? s.id : makeStockId(s && s.name, stockCache.map(function (x) { return x.id; }))
         }));
         if (!p) throw new Error('That is not a stock preset the bridge can keep.');
-        const i = all.findIndex(function (x) { return x.id === p.id; });
-        const next = all.slice();
+        const next = raw.slice();
+        const i = next.findIndex(function (x) { return rawId(x) === p.id; });
         if (i >= 0) next[i] = p; else next.push(p);
         return putStocks(next).then(function () { return p; });
       });
     },
     remove: function (id) {
-      return Kit.stocks.list().then(function (all) {
-        return putStocks(all.filter(function (x) { return x.id !== id; }));
+      return readRaw().then(function (raw) {
+        return putStocks(raw.filter(function (x) { return rawId(x) !== id; }));
+      });
+    },
+    /* Deletes the stored entry at index when it is still the one with signature sig (from entries()). */
+    removeAt: function (index, sig) {
+      return readRaw().then(function (raw) {
+        if (index >= raw.length || JSON.stringify(raw[index]) !== sig) throw new Error('The presets changed. Open the list again.');
+        return putStocks(raw.filter(function (x, i) { return i !== index; }));
       });
     }
   };
 
   Kit.loadedStock = function () { return matchStock(stockCache, lengthMm()); };
   Kit.settingsZpl = settingsZpl;
+  Kit.bodyTracking = bodyTracking;
+  /* What a print sends at the head of the job to the printer as last read, and what it leaves out (see settingsPlan). */
+  Kit.settingsPlan = function (settings, override) {
+    const p = st.printer;
+    return settingsPlan(settings, override, p && typeof p.dpmm === 'number' ? p.dpmm : null);
+  };
 
   /*
    * Resolves { ok, status, text, kind }; status 0 means nothing was sent or the bridge did not answer. kind is
@@ -481,7 +568,7 @@ function createKit(env) {
     return (o.fresh ? Promise.resolve() : Kit.refresh({})).then(function () {
       const why = o.force ? '' : printBlock(st.status);
       if (why) return { ok: false, status: 0, text: why, kind: 'blocked' };
-      const body = settingsZpl(o.settings, o.override) + zpl;
+      const body = Kit.settingsPlan(o.settings, o.override).zpl + zpl;
       return kfetch('/pstprnt', { method: 'POST', body: body }, printLimitMs(body.length)).then(
         function (r) {
           if (r.ok && slug) {
@@ -537,7 +624,7 @@ function createKit(env) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createKit, settingsZpl, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
+  module.exports = { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, PRINT_SPEED_MAX, PRINT_SPEED_MAX_12DPMM, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
     STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
