@@ -73,7 +73,7 @@ entry nearest the length and within the tolerance, the more recent one on a tie,
 
 ### Requirement: Labels API
 `GET /api/labels` SHALL return, with `no-store`, the page table, the firmware version, whether the store is ready,
-and the printer facts from the cached reading: its age in ms (-1 when there is none), reported dots per mm, true
+and the printer facts from the cached reading (`null` when there is none): its age in ms, reported dots per mm, true
 dots per mm, print width and label length in dots, and media type. The handler MUST NOT wait for the printer. When
 the reading is absent or older than `CFG_MAX_AGE_MS` it SHALL call `printer_link_request_config()` and say so in a
 `refreshing` flag.
@@ -82,7 +82,7 @@ the reading is absent or older than `CFG_MAX_AGE_MS` it SHALL call `printer_link
 
 #### Scenario: Just booted
 - **WHEN** a page asks before any reading exists
-- **THEN** the reply SHALL arrive at once with age -1 and `refreshing` true
+- **THEN** the reply SHALL arrive at once with `printer` null and `refreshing` true
 
 ### Requirement: Recording a used page
 `POST /api/labels` with form field `used=<slug>` SHALL record that page against the label length of the cached
