@@ -46,7 +46,7 @@ static int sweep_tmp(void)
             continue;
         }
         char dir[sizeof(STORE_MOUNT) + STORE_NAME_MAX + 1];
-        snprintf(dir, sizeof(dir), STORE_MOUNT "/%s", c->d_name);
+        snprintf(dir, sizeof(dir), STORE_MOUNT "/%.*s", STORE_NAME_MAX, c->d_name);
         DIR *d = opendir(dir);
         if (!d) {
             continue;
@@ -59,7 +59,7 @@ static int sweep_tmp(void)
                 continue;
             }
             char file[sizeof(STORE_MOUNT) + STORE_NAME_MAX + STORE_ID_MAX + sizeof(STORE_TMP_SUFFIX) + 1];
-            snprintf(file, sizeof(file), "%s/%s", dir, e->d_name);
+            snprintf(file, sizeof(file), "%s/%.*s", dir, STORE_ID_MAX + (int)suffix_len, e->d_name);
             if (unlink(file) == 0) {
                 removed++;
             }
