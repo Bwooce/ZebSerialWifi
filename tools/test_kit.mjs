@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { settingsZpl, matchStock, makeStockId, printBlock } = require('../firmware/main/pages/kit.js');
+const { createKit, settingsZpl, matchStock, makeStockId, storeNameOk, printBlock } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
 
@@ -58,12 +58,183 @@ test('makeStockId: store rules', () => {
   eq(id.endsWith('-2'), true);
 });
 
-test('printBlock', () => {
+const hs = (flags, age = 1000, valid = true) => ({ printer: { detected: true, hs_valid: valid, hs_age_ms: age, hs: flags } });
+
+test('printBlock: only a fresh printer state blocks', () => {
   eq(printBlock(null), '');
-  eq(printBlock({ printer: { detected: true, hs_valid: true, hs: {} } }), '');
-  assert.notEqual(printBlock({ printer: { detected: false } }), '');
-  assert.match(printBlock({ printer: { detected: true, hs_valid: true, hs: { head_up: true } } }), /open/);
-  assert.match(printBlock({ printer: { detected: true, hs_valid: true, hs: { paper_out: true } } }), /out of labels/);
-  assert.match(printBlock({ printer: { detected: true, hs_valid: true, hs: { pause: true } } }), /paused/);
-  eq(printBlock({ printer: { detected: true, hs_valid: false, hs: { head_up: true } } }), '');
+  eq(printBlock(hs({})), '');
+  eq(printBlock({ printer: { detected: false } }), '');
+  assert.match(printBlock(hs({ head_up: true })), /open/);
+  assert.match(printBlock(hs({ paper_out: true })), /out of labels/);
+  assert.match(printBlock(hs({ pause: true })), /paused/);
+  assert.match(printBlock(hs({ head_up: true }, 5000)), /open/);   // exactly KIT_STATUS_FRESH_MS is fresh
+  eq(printBlock(hs({ head_up: true }, 5001)), '');                 // stale
+  eq(printBlock(hs({ head_up: true }, 1000, false)), '');          // not valid
+});
+
+test('settingsZpl: form strings and blank overrides', () => {
+  eq(settingsZpl({ ...none, darkness: '9' }), '~SD09');
+  eq(settingsZpl({ ...none, darkness: ' 12 ', speed: '4' }), '~SD12^XA^PR4^XZ');
+  eq(settingsZpl({ ...none, darkness: '9.5' }), '');
+  eq(settingsZpl({ ...none, darkness: 'abc' }), '');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: '' }), '~SD10');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: NaN }), '~SD10');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: 'x' }), '~SD10');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: '20' }), '~SD20');
+  eq(settingsZpl({ ...none, method: 'D' }, { method: '' }), '^XA^MTD^XZ');
+});
+
+test('matchStock skips non-objects; storeNameOk', () => {
+  eq(matchStock([null, 5, 'x', { id: 'a', lMm: 20 }], 20).id, 'a');
+  eq(storeNameOk('stocks', 'all'), true);
+  eq(storeNameOk('stocks'), true);
+  eq(storeNameOk('Stocks', 'all'), false);
+  eq(storeNameOk('a'.repeat(17), 'x'), false);
+  eq(storeNameOk('stocks', 'a/b'), false);
+  eq(storeNameOk('stocks', '..'), false);
+  eq(storeNameOk('stocks', 'A_b-1'), true);
+  eq(storeNameOk('stocks', 'a'.repeat(33)), false);
+});
+
+// ---- the kit with a stubbed fetch and timers
+const LABELS = (over = {}) => JSON.stringify({ version: 'v', store: 'ready', refreshing: false, home: 'cable',
+  pages: [{ slug: 'cable', title: 'Cable', general: false }],
+  printer: { age_ms: 5, dpmm: 12, true_dpmm: 11.81, width_dots: 600, length_dots: 237, length_dmm: 201, media: 'N' }, ...over });
+const STATUS = (flags = {}, age = 500) => JSON.stringify({ printer: { detected: true, hs_valid: true, hs_age_ms: age, hs: flags } });
+
+function rig(routes) {
+  const calls = [];
+  const timers = [];
+  const env = {
+    fetch(url, o = {}) {
+      const key = (o.method || 'GET') + ' ' + url;
+      calls.push({ key, body: o.body });
+      const r = routes[key];
+      const v = typeof r === 'function' ? r(o) : r;
+      if (v === undefined) throw new Error('no route ' + key);
+      return Promise.resolve(v).then((x) => ({ ok: x.status < 400, status: x.status, text: () => Promise.resolve(x.body ?? '') }));
+    },
+    setTimeout(f, ms) { timers.push({ f, ms }); return timers.length; },
+    clearTimeout() {},
+  };
+  return { kit: createKit(env), calls, timers };
+}
+const base = (extra = {}) => ({
+  'GET /api/labels': { status: 200, body: LABELS() },
+  'GET /api/status': { status: 200, body: STATUS() },
+  'GET /api/store/stocks/all': { status: 404 },
+  ...extra,
+});
+const keys = (calls) => calls.map((c) => c.key);
+
+test('two refresh calls in flight share one request set', async () => {
+  const { kit, calls } = rig(base());
+  const a = kit.refresh();
+  const b = kit.refresh();
+  assert.equal(a, b);
+  await a;
+  eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 1);
+  eq(keys(calls).filter((k) => k === 'GET /api/status').length, 1);
+});
+
+test('a forced refresh reads labels and status only after the forced read settles', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const { kit, calls } = rig(base({ 'GET /api/printer_config?refresh=1': () => gate.then(() => ({ status: 200, body: '{}' })) }));
+  const p = kit.refresh({ force: true });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(keys(calls), ['GET /api/printer_config?refresh=1']);
+  release();
+  await p;
+  assert.deepEqual(keys(calls).slice(0, 3), ['GET /api/printer_config?refresh=1', 'GET /api/labels', 'GET /api/status']);
+});
+
+test('a forced refresh asked during an unforced one runs once afterwards', async () => {
+  const { kit, calls } = rig(base({ 'GET /api/printer_config?refresh=1': { status: 200, body: '{}' } }));
+  const a = kit.refresh();
+  const b = kit.refresh({ force: true });
+  const c = kit.refresh({ force: true });
+  assert.equal(b, c);
+  await Promise.all([a, b]);
+  eq(keys(calls).filter((k) => k.includes('printer_config')).length, 1);
+  eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 2);
+});
+
+test('the recheck is armed once and does not re-arm', async () => {
+  const { kit, calls, timers } = rig(base({ 'GET /api/labels': { status: 200, body: LABELS({ refreshing: true }) } }));
+  await kit.refresh();
+  await kit.refresh();
+  const arm = timers.filter((t) => t.ms === 3000);
+  eq(arm.length, 1);
+  await arm[0].f();
+  eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 3);   // two asks plus the one recheck
+  eq(timers.filter((t) => t.ms === 3000).length, 1);                  // still refreshing, not armed again
+});
+
+test('Kit.print: 503 from the bridge is reported and not recorded as used', async () => {
+  const { kit, calls } = rig(base({ 'POST /pstprnt': { status: 503, body: 'The printer is busy with another job. Try again.\n' } }));
+  await kit.init({ slug: 'cable' });
+  const r = await kit.print('^XA^XZ');
+  eq(r.ok, false); eq(r.status, 503); eq(r.text, 'The printer is busy with another job. Try again.');
+  eq(keys(calls).includes('POST /api/labels'), false);
+});
+
+test('Kit.print: 200 posts used=<slug> and prepends the settings', async () => {
+  const { kit, calls } = rig(base({ 'POST /pstprnt': { status: 200, body: 'Sent 6 bytes to the printer.' }, 'POST /api/labels': { status: 200 } }));
+  await kit.init({ slug: 'cable' });
+  const r = await kit.print('^XA^XZ', { settings: { ...none, darkness: 9 } });
+  eq(r.ok, true);
+  eq(calls.find((c) => c.key === 'POST /pstprnt').body, '~SD09^XA^XZ');
+  eq(calls.find((c) => c.key === 'POST /api/labels').body, 'used=cable');
+});
+
+test('Kit.print: a failing used report does not spoil a good print', async () => {
+  const { kit } = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 500, body: 'x' } }));
+  await kit.init({ slug: 'cable' });
+  eq((await kit.print('^XA^XZ')).ok, true);
+});
+
+test('Kit.print: refused on a fresh head-open status, allowed with force', async () => {
+  const { kit, calls } = rig(base({ 'GET /api/status': { status: 200, body: STATUS({ head_up: true }) },
+    'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+  await kit.init({ slug: 'cable' });
+  const r = await kit.print('^XA^XZ');
+  eq(r.ok, false); eq(r.status, 0); assert.match(r.text, /head is open/);
+  eq(keys(calls).includes('POST /pstprnt'), false);
+  eq((await kit.print('^XA^XZ', { force: true })).ok, true);
+});
+
+test('Kit.print: an error reply with no body gets a sentence naming the status', async () => {
+  const { kit } = rig(base({ 'POST /pstprnt': { status: 504 } }));
+  await kit.init({ slug: 'cable' });
+  const r = await kit.print('^XA^XZ');
+  assert.match(r.text, /504/);
+});
+
+test('store: get on 404 resolves null; put on 503 and 507 rejects with the sentence', async () => {
+  const { kit } = rig(base({
+    'PUT /api/store/designs/full': { status: 507, body: 'The store is full.' },
+    'PUT /api/store/designs/bad': { status: 503, body: 'Label storage is damaged.' },
+    'GET /api/store/designs/odd': { status: 200, body: '<html>' },
+  }));
+  await kit.refresh();
+  eq(await kit.store.get('stocks', 'all'), null);
+  await assert.rejects(kit.store.put('designs', 'full', {}), { message: 'The store is full.' });
+  await assert.rejects(kit.store.put('designs', 'bad', {}), { message: 'Label storage is damaged.' });
+  await assert.rejects(kit.store.get('designs', 'odd'), { message: 'The bridge sent a reply the page cannot read.' });
+  await assert.rejects(kit.store.get('designs', '../x'), /not a name/);
+});
+
+test('stock presets load before the first onChange callback', async () => {
+  const presets = JSON.stringify([{ id: 'a', lMm: 20 }]);
+  const { kit } = rig(base({ 'GET /api/store/stocks/all': { status: 200, body: presets } }));
+  let seen;
+  kit.onChange(() => { seen = kit.loadedStock() && kit.loadedStock().id; });
+  await kit.init({ slug: 'cable' });
+  eq(seen, 'a');
+});
+
+test('Kit.init twice returns the same promise', () => {
+  const { kit } = rig(base());
+  assert.equal(kit.init({ slug: 'cable' }), kit.init({ slug: 'cable' }));
 });
