@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
-const { settingsPlan, bodyTracking } = createRequire(import.meta.url)('../firmware/main/pages/kit.js');
+const { settingsPlan, bodyTracking, bodyLength, gfa } = createRequire(import.meta.url)('../firmware/main/pages/kit.js');
 
 const page = readFileSync(new URL('../firmware/main/pages/designer.html', import.meta.url), 'utf8');
 const block = page.match(/\/\* geometry:begin \*\/([\s\S]*?)\/\* geometry:end \*\//);
@@ -15,12 +15,12 @@ assert.ok(block, 'designer.html has no geometry:begin ... geometry:end block');
 const Geom = vm.runInNewContext("'use strict';\n" + block[1] + '\nGeom;', {});
 const dblock = page.match(/\/\* designs:begin \*\/([\s\S]*?)\/\* designs:end \*\//);
 assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
-const ctx = vm.createContext({});
+const ctx = vm.createContext({ Kit: { gfa } });   // the page's labelBody() calls the kit's compressor
 const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
   applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem, mergeRows, planIndexWrite,
   listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, presetFormOf, pruneBad, touchEntry, presetMatches, mmForDots, elementsOutside,
-  presetSizeNotice, labelBody, toHex, offerPreset, overrideAtDpi, mmText, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
+  presetSizeNotice, labelBody, offerPreset, overrideAtDpi, mmText, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
   utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
 const CtxObject = vm.runInContext('Object', ctx);
@@ -784,7 +784,9 @@ test('the preset editor: a preset shown in the form and read back is the same pr
 });
 
 // the line is built from the kit's own plan, as the page does: Kit.settingsPlan() with the printer's dots per mm
-const line = (stock, override, dpmm = null) => D.settingsLine(settingsPlan(stock ? stock.settings : undefined, override, dpmm), stock && stock.name, bodyTracking(stock));
+// with a design 300 dots long, for the length a continuous stock sends
+const line = (stock, override, dpmm = null) => D.settingsLine(settingsPlan(stock ? stock.settings : undefined, override, dpmm), stock && stock.name, bodyTracking(stock),
+  bodyLength(stock, 300));
 test('what will be sent: one line naming the settings and where each comes from', () => {
   const none = { darkness: null, speed: null, method: null, tracking: null };
   const tag = { id: 't', name: 'Tags 24 x 27', settings: { ...none, darkness: 18, speed: 3 } };
@@ -796,7 +798,7 @@ test('what will be sent: one line naming the settings and where each comes from'
   assert.equal(line(null, { darkness: null, speed: 2 }), 'Speed 2 from this design. Each label also sets ^MNY, gap or notch tracking.');
   assert.equal(line({ id: 'x', name: 'X', settings: { ...none, method: 'T', tracking: 'M' } }, null), 'Thermal transfer, black mark tracking from stock “X”.');
   assert.equal(line({ id: 'x', name: 'X', settings: { ...none, method: 'D', tracking: 'Y' } }, null), 'Direct thermal, gap or notch tracking from stock “X”.');
-  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, tracking: 'N' } }, null), 'Continuous media from stock “X”.');
+  assert.equal(line({ id: 'x', name: 'X', settings: { ...none, tracking: 'N' } }, null), 'Continuous media from stock “X”. Each label also sets its length, ^LL300.');
   // values the kit would not send are not named: darkness 0 to 30
   assert.equal(line({ id: 'x', name: 'X', settings: { ...none, darkness: 31 } }, { darkness: null, speed: null }), "The printer's own settings.");
   assert.equal(line({ id: 'x', name: 'X', settings: { ...none, darkness: 0 } }, null), 'Darkness 0 from stock “X”.');
@@ -816,9 +818,11 @@ test('what will be sent: a speed above the printer\'s range is not named as sent
 // a rendered label of 16 x 2 dots (BPR 2), rows 0xFF00 and 0x00FF
 const rendered = { W: 16, H: 2, BPR: 2, bits: new Uint8Array([0xFF, 0x00, 0x00, 0xFF]) };
 test('the label body leaves media tracking to the stock whenever a preset is loaded', () => {
-  const body = track => D.labelBody(rendered, false, 3, { x: 0, y: 0 }, 0, track);
+  const body = (track, length) => D.labelBody(rendered, false, 3, { x: 0, y: 0 }, 0, track, length);
   const head = '^XA\n^POI\n^PW16\n^LH0,0\n';
-  const tail = '^FO0,0^GFA,4,4,2,\nFF00\n00FF\n^FS\n^PQ3,0,1,Y\n^XZ\n';
+  // ZPL II ASCII compression, by hand: FF00 is two F (H) then zeros to the end (","); 00FF is two 0 (H0) then two F (HF).
+  // The byte counts stay those of the bitmap: 2 rows of 2 bytes.
+  const tail = '^FO0,0^GFA,4,4,2,HF,H0HF^FS\n^PQ3,0,1,Y\n^XZ\n';
   // no stock preset: ^MNY, as the stand-alone pages sent
   assert.equal(body(bodyTracking(null)), head + '^MNY\n' + tail);
   // a stock with tracking M: the body has no ^MN (the head of the job has ^MNM)
@@ -830,8 +834,18 @@ test('the label body leaves media tracking to the stock whenever a preset is loa
   assert.equal(body(bodyTracking({ settings: { ...m.settings, tracking: 'Y' } })).includes('^MN'), false);
   // rotated 180 degrees sends ^PON; a negative start trims rows off the top
   assert.equal(D.labelBody(rendered, true, 1, { x: 0, y: 0 }, 0, '').startsWith('^XA\n^PON\n'), true);
-  assert.equal(D.labelBody(rendered, false, 1, { x: 0, y: 0 }, -1, '').includes('^LH0,0\n^FO0,0^GFA,2,2,2,\n00FF\n^FS'), true);
-  assert.equal(D.toHex(new Uint8Array([0xAB]), 1, 1), 'AB\n');
+  assert.equal(D.labelBody(rendered, false, 1, { x: 0, y: 0 }, -1, '').includes('^LH0,0\n^FO0,0^GFA,2,2,2,H0HF^FS'), true);
+});
+
+test('the label body carries ^LL with the label\'s length for continuous stock, and only then', () => {
+  const body = (track, length) => D.labelBody(rendered, false, 3, { x: 0, y: 0 }, 0, track, length);
+  const n = { settings: { darkness: null, speed: null, method: null, tracking: 'N' } };
+  // continuous: no ^MN in the body (^MNN is at the head of the job), and the length, 2 dots, after the home
+  assert.equal(body(bodyTracking(n), bodyLength(n, rendered.H)), '^XA\n^POI\n^PW16\n^LH0,0\n^LL2\n^FO0,0^GFA,4,4,2,HF,H0HF^FS\n^PQ3,0,1,Y\n^XZ\n');
+  assert.equal(settingsPlan(n.settings, null, 8).zpl, '^XA^MNN^XZ');
+  // gap stock and no preset carry no ^LL
+  assert.equal(body(bodyTracking({ settings: { ...n.settings, tracking: 'Y' } }), bodyLength({ settings: { ...n.settings, tracking: 'Y' } }, 2)).includes('^LL'), false);
+  assert.equal(body(bodyTracking(null), bodyLength(null, 2)).includes('^LL'), false);
 });
 
 test('a design\'s print setting override is checked by the sanitiser, and kept in its file', () => {

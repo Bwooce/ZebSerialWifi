@@ -10,7 +10,9 @@ const KIT_FORCE_MS = 20000;       /* forced ^HH re-read */
 const KIT_PRINT_MS = 120000;      /* print job: the base of its limit, as the bridge's own */
 const KIT_PRINT_KB_MS = 1500;     /* added to a print job's limit for each KB of its body (serial speed) */
 const KIT_PRINT_MAX_MS = 600000;  /* a print job's limit is never longer than 10 minutes */
-const KIT_RECHECK_MS = 3000;      /* one re-ask when the bridge was still reading the printer */
+/* one re-ask when the bridge was still reading the printer: longer than the bridge's settle time before a read
+ * (CFG_SETTLE_MS, 5000 ms, printer_link.h) plus the read itself, so the re-ask finds the new reading */
+const KIT_RECHECK_MS = 6000;
 const KIT_STATUS_FRESH_MS = 5000; /* a printer state older than this does not stop a print */
 const STOCK_MATCH_MM = 2;         /* a preset matches a reading within this many mm */
 const STOCK_COLL = 'stocks';
@@ -24,7 +26,11 @@ const STOCK_OFFSET_MAX_MM = 20;
 const DARKNESS_MIN = 0, DARKNESS_MAX = 30;        /* ~SD */
 const SPEED_MIN = 2, SPEED_MAX = 14;              /* ^PR; what a stored preset may hold (the cleaner's range) */
 const PRINT_SPEED_MAX = 6, PRINT_SPEED_MAX_12DPMM = 4;   /* ^PR the printer takes: 2 to 6, and 2 to 4 at 12 dots/mm */
-const KEEPALIVE_MAX = 64 * 1024;  /* bytes: the most a browser lets a keepalive request carry */
+const KIT_STORE_MS = 8000;        /* store write: the base of its limit */
+const KIT_STORE_KB_MS = 100;      /* added to a store write's limit for each KB of its body (flash writes) */
+const KIT_STORE_MAX_MS = 65000;   /* never longer: past the bridge's STORE_PUT_MAX_MS (60000 ms), so its 408 arrives */
+const KEEPALIVE_MAX = 64 * 1024;  /* bytes: the most a browser lets keepalive requests carry, all of them together */
+const LABEL_LENGTH_MAX = 32000;   /* ^LL: the longest label length in dots */
 const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 
 /* A number from an integer or a plain decimal integer string (form fields); NaN for anything else ('9.5', '0x10', '1e1'). */
@@ -135,6 +141,57 @@ function bodyTracking(stock) {
   return stock ? '' : '^MNY';
 }
 
+/*
+ * The label length a body carries: ^LL<dots> when the loaded stock is continuous (tracking N), where the printer cannot
+ * find the label's end by itself; else ''. dots is the label's full length in dots.
+ */
+function bodyLength(stock, dots) {
+  const t = stock && stock.settings ? stock.settings.tracking : null;
+  return t === 'N' && Number.isInteger(dots) && dots >= 1 && dots <= LABEL_LENGTH_MAX ? '^LL' + dots : '';
+}
+
+/*
+ * ZPL II's ASCII compression for ^GFA data. A repeat count goes before a hex digit: G to Y are 1 to 19, g to z are 20
+ * to 400 in steps of 20, and the letters are added together (z for each 400). In a row, "," fills the rest of the row
+ * with 0. A row the same as the one before is ":".
+ */
+function repeatCode(n) {
+  let s = '';
+  while (n >= 400) { s += 'z'; n -= 400; }
+  if (n >= 20) { s += String.fromCharCode(0x67 + Math.floor(n / 20) - 1); n %= 20; }
+  if (n > 0) s += String.fromCharCode(0x47 + n - 1);
+  return s;
+}
+
+/* One row of hex digits, compressed: runs carry a repeat count, trailing zeros become ",". */
+function compressRow(hex) {
+  const t = hex.replace(/0+$/, '');
+  if (!t) return ',';
+  let out = '';
+  for (let i = 0; i < t.length;) {
+    let j = i;
+    while (j < t.length && t[j] === t[i]) j++;
+    const n = j - i;
+    out += (n > 1 ? repeatCode(n) : '') + t[i];
+    i = j;
+  }
+  return t.length < hex.length ? out + ',' : out;
+}
+
+/* The ^GFA data of a bitmap { bits, H, BPR } (BPR bytes per row, H rows, first bit the left of the row), compressed.
+ * The byte counts of ^GFA stay BPR x H: they count the bitmap, not the text. */
+function gfa(r) {
+  const HEX = '0123456789ABCDEF';
+  let out = '', prev = null;
+  for (let y = 0; y < r.H; y++) {
+    let hex = '';
+    for (let b = 0; b < r.BPR; b++) { const v = r.bits[y * r.BPR + b]; hex += HEX[v >> 4] + HEX[v & 15]; }
+    out += hex === prev ? ':' : compressRow(hex);
+    prev = hex;
+  }
+  return out;
+}
+
 /* Bytes of a string as UTF-8. */
 function utf8Bytes(s) {
   let n = 0;
@@ -204,6 +261,8 @@ function printBlock(status) {
 }
 
 const printLimitMs = (bytes) => Math.min(KIT_PRINT_MAX_MS, KIT_PRINT_MS + Math.ceil(bytes / 1024) * KIT_PRINT_KB_MS);
+/* A store write's limit, built as a print job's: KIT_STORE_MS plus KIT_STORE_KB_MS per KB, at most KIT_STORE_MAX_MS. */
+const storeLimitMs = (bytes) => Math.min(KIT_STORE_MAX_MS, KIT_STORE_MS + Math.ceil(bytes / 1024) * KIT_STORE_KB_MS);
 
 /* env: fetch, setTimeout, clearTimeout, and (browser only) document and window. Tests pass stubs. */
 function createKit(env) {
@@ -454,24 +513,25 @@ function createKit(env) {
         });
       });
     },
-    /* o.keepalive: the request outlives the page, for a page that is closing; refused over KEEPALIVE_MAX bytes. */
+    /* o.keepalive: the request outlives the page, for a page that is closing; refused over KEEPALIVE_MAX bytes. The
+     * limit grows with the body (storeLimitMs). */
     put: function (coll, id, value, o) {
       return checked(coll, id, function () {
         const e = notReady();
         if (e) return Promise.reject(e);
-        const body = JSON.stringify(value), opts = { method: 'PUT', body: body };
+        const body = JSON.stringify(value), opts = { method: 'PUT', body: body }, bytes = utf8Bytes(body);
         if (o && o.keepalive) {
-          if (utf8Bytes(body) > KEEPALIVE_MAX) return Promise.reject(new Error('That is too large to send as the page closes.'));
+          if (bytes > KEEPALIVE_MAX) return Promise.reject(new Error('That is too large to send as the page closes.'));
           opts.keepalive = true;
         }
-        return kfetch(storeUrl(coll, id), opts).then(function (r) {
+        return kfetch(storeUrl(coll, id), opts, storeLimitMs(bytes)).catch(function (e) { throw new Error(netText(e)); }).then(function (r) {
           if (!r.ok) throw storeFail(r);
         });
       });
     },
     del: function (coll, id) {
       return checked(coll, id, function () {
-        return kfetch(storeUrl(coll, id), { method: 'DELETE' }).then(function (r) {
+        return kfetch(storeUrl(coll, id), { method: 'DELETE' }).catch(function (e) { throw new Error(netText(e)); }).then(function (r) {
           if (!r.ok && r.status !== 404) throw storeFail(r);
         });
       });
@@ -479,7 +539,7 @@ function createKit(env) {
     list: function (coll) {
       return checked(coll, undefined, function () {
         if (notReady()) return Promise.resolve({ items: [], free: 0, total: 0 });
-        return kfetch(storeUrl(coll)).then(function (r) {
+        return kfetch(storeUrl(coll)).catch(function (e) { throw new Error(netText(e)); }).then(function (r) {
           if (!r.ok) throw storeFail(r);
           return parse(r.text);
         });
@@ -568,7 +628,10 @@ function createKit(env) {
   Kit.loadedStock = function () { return matchStock(stockCache, lengthMm()); };
   Kit.settingsZpl = settingsZpl;
   Kit.bodyTracking = bodyTracking;
+  Kit.bodyLength = bodyLength;
+  Kit.gfa = gfa;
   Kit.KEEPALIVE_MAX = KEEPALIVE_MAX;
+  Kit.utf8Bytes = utf8Bytes;
   /* What a print sends at the head of the job to the printer as last read, and what it leaves out (see settingsPlan). */
   Kit.settingsPlan = function (settings, override) {
     const p = st.printer;
@@ -643,8 +706,9 @@ function createKit(env) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, PRINT_SPEED_MAX, PRINT_SPEED_MAX_12DPMM, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
-    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs };
+  module.exports = { createKit, settingsZpl, settingsPlan, bodyTracking, bodyLength, repeatCode, compressRow, gfa, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, PRINT_SPEED_MAX, PRINT_SPEED_MAX_12DPMM, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
+    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs,
+    KIT_STORE_MS, KIT_STORE_KB_MS, KIT_STORE_MAX_MS, storeLimitMs, LABEL_LENGTH_MAX };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   root.Kit = createKit({

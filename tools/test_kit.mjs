@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
+const { createKit, settingsZpl, settingsPlan, bodyTracking, bodyLength, repeatCode, compressRow, gfa, storeLimitMs, KIT_STORE_MAX_MS, KIT_RECHECK_MS, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
   STOCK_NAME_MAX } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
@@ -165,11 +165,11 @@ test('the recheck is armed once and does not re-arm', async () => {
   const { kit, calls, timers } = rig(base({ 'GET /api/labels': { status: 200, body: LABELS({ refreshing: true }) } }));
   await kit.refresh();
   await kit.refresh();
-  const arm = timers.filter((t) => t.ms === 3000);
+  const arm = timers.filter((t) => t.ms === 6000);
   eq(arm.length, 1);
   await arm[0].f();
   eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 3);   // two asks plus the one recheck
-  eq(timers.filter((t) => t.ms === 3000).length, 1);                  // still refreshing, not armed again
+  eq(timers.filter((t) => t.ms === 6000).length, 1);                  // still refreshing, not armed again
 });
 
 test('Kit.print: 503 from the bridge is reported and not recorded as used', async () => {
@@ -347,7 +347,7 @@ test('stockChanged: a first reading with no preset compares lengths', () => {
 test('the recheck does nothing extra when a refresh is in flight', async () => {
   const { kit, calls, timers } = rig(base({ 'GET /api/labels': { status: 200, body: LABELS({ refreshing: true }) } }));
   await kit.refresh();
-  const arm = timers.find((t) => t.ms === 3000);
+  const arm = timers.find((t) => t.ms === 6000);
   const p = kit.refresh();                  // starts a run
   eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 1);
   await arm.f();                            // fires with that refresh in flight
@@ -565,4 +565,88 @@ test('the stock notice: editing the preset out of its match is not a change of r
   await r.kit.refresh({});
   eq(r.kit.loadedStock(), null);
   eq(r.kit.state.stockChanged, false);
+});
+
+test('the recheck waits longer than the bridge\'s settle time (CFG_SETTLE_MS, 5000 ms) before its read', () => {
+  eq(KIT_RECHECK_MS, 6000);
+  assert.ok(KIT_RECHECK_MS > 5000);
+});
+
+// ZPL II ASCII compression (Zebra ZPL II Programming Guide, ^GF and "Data Compression Scheme for ~DG and ^GF"):
+// G..Y repeat 1..19, g..z repeat 20, 40, ... 400, added together; "," fills the rest of the row with 0; ":" repeats the
+// row above. Every expected string below is worked out from those rules, not from the code.
+test('repeatCode: the ZPL II repeat letters', () => {
+  eq(repeatCode(1), 'G');
+  eq(repeatCode(2), 'H');
+  eq(repeatCode(19), 'Y');
+  eq(repeatCode(20), 'g');
+  eq(repeatCode(21), 'gG');          // 20 + 1
+  eq(repeatCode(39), 'gY');          // 20 + 19
+  eq(repeatCode(40), 'h');
+  eq(repeatCode(380), 'y');          // the 19th step of 20
+  eq(repeatCode(400), 'z');
+  eq(repeatCode(401), 'zG');         // 400 + 1
+  eq(repeatCode(800), 'zz');         // 400 + 400
+  eq(repeatCode(845), 'zzhK');       // 400 + 400 + 40 + 5 (G1 H2 I3 J4 K5)
+});
+
+test('compressRow: runs, trailing zeros and blank rows', () => {
+  eq(compressRow('0000'), ',');               // all zero: the comma fills the row
+  eq(compressRow('A5'), 'A5');                // no runs, nothing trailing: as it is
+  eq(compressRow('FFFF00'), 'JF,');           // four F (J = 4), then zeros to the end
+  eq(compressRow('F0F0'), 'F0F,');            // only the last zero is trailing
+  eq(compressRow('00FF'), 'H0HF');            // two 0 then two F; no comma, the row ends in F
+  eq(compressRow('A'.repeat(50)), 'hPA');     // 50 = 40 (h) + 10 (P)
+  eq(compressRow('F'.repeat(178)), 'nXF');    // a full row at 709 dots: 178 = 160 (n, the 8th step of 20) + 18 (X)
+});
+
+test('gfa: rows of a bitmap, a repeated row as ":"', () => {
+  // 16 x 4 dots, two bytes a row: FF00, FF00, 0000, 0000
+  const bits = new Uint8Array([0xFF, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00]);
+  eq(gfa({ bits, H: 4, BPR: 2 }), 'HF,:,:');  // HF, ; the same again ; blank ; the same blank again
+  // 8 x 2 dots: AB, then 0F
+  eq(gfa({ bits: new Uint8Array([0xAB, 0x0F]), H: 2, BPR: 1 }), 'AB0F');
+});
+
+test('bodyLength: ^LL only for continuous stock', () => {
+  eq(bodyLength({ settings: { ...none, tracking: 'N' } }, 236), '^LL236');
+  eq(bodyLength({ settings: { ...none, tracking: 'Y' } }, 236), '');
+  eq(bodyLength({ settings: { ...none, tracking: 'M' } }, 236), '');
+  eq(bodyLength({ settings: { ...none, tracking: null } }, 236), '');
+  eq(bodyLength(null, 236), '');                                     // no preset: ^MNY, the printer finds the gap
+  eq(bodyLength({ settings: { ...none, tracking: 'N' } }, 0), '');
+  eq(bodyLength({ settings: { ...none, tracking: 'N' } }, 32000), '^LL32000');   // ^LL takes 1 to 32000
+  eq(bodyLength({ settings: { ...none, tracking: 'N' } }, 32001), '');
+});
+
+test('store writes: the limit grows with the body, 8 s plus 0.1 s per KB, at most 65 s', async () => {
+  eq(storeLimitMs(0), 8000);
+  eq(storeLimitMs(1024), 8100);
+  eq(storeLimitMs(1025), 8200);         // a part KB counts as a whole one
+  eq(storeLimitMs(256 * 1024), 33600);  // the largest item, STORE_ITEM_MAX
+  eq(storeLimitMs(1024 * 1024), 65000);
+  eq(KIT_STORE_MAX_MS, 65000);
+  const { kit, timers } = rig(base({ 'PUT /api/store/designs/big': { status: 204 } }));
+  await kit.refresh();
+  const n = timers.length;
+  await kit.store.put('designs', 'big', 'x'.repeat(100 * 1024));   // 102402 bytes of JSON: 101 KB
+  assert.deepEqual(timers.slice(n).map((t) => t.ms), [8000 + 101 * 100]);
+});
+
+test('store: put, del and list give the kit\'s sentence for a network error or a timeout', async () => {
+  const abort = () => { const e = new Error('signal is aborted without reason'); e.name = 'AbortError'; return Promise.reject(e); };
+  const { kit } = rig(base({
+    'PUT /api/store/designs/net': () => Promise.reject(new TypeError('Failed to fetch')),
+    'PUT /api/store/designs/slow': abort,
+    'DELETE /api/store/designs/net': () => Promise.reject(new TypeError('Failed to fetch')),
+    'GET /api/store/designs': abort,
+    'PUT /api/store/designs/full': { status: 507, body: 'Label storage is full.' },
+  }));
+  await kit.refresh();
+  await assert.rejects(kit.store.put('designs', 'net', {}), { message: 'The bridge could not be reached.' });
+  await assert.rejects(kit.store.put('designs', 'slow', {}), { message: 'The bridge did not answer in time.' });
+  await assert.rejects(kit.store.del('designs', 'net'), { message: 'The bridge could not be reached.' });
+  await assert.rejects(kit.store.list('designs'), { message: 'The bridge did not answer in time.' });
+  // the bridge's own sentence is kept
+  await assert.rejects(kit.store.put('designs', 'full', {}), { message: 'Label storage is full.' });
 });

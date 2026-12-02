@@ -1200,8 +1200,9 @@ function presetCheck(f, dpmm) {
 }
 // One line saying what a print sends, from the kit's own plan for it (Kit.settingsPlan(): { parts, dropped }), so the line
 // cannot drift from what is sent. Each part names where it comes from: the design's override or the stock's settings.
-// bodyTrack: the label body's own tracking (Kit.bodyTracking()), named when it is sent.
-function settingsLine(plan, stockName, bodyTrack) {
+// bodyTrack: the label body's own tracking (Kit.bodyTracking()), and bodyLen its length for continuous stock
+// (Kit.bodyLength()), each named when it is sent.
+function settingsLine(plan, stockName, bodyTrack, bodyLen) {
   const text = from => plan.parts.filter(x => x.from === from).map(x => x.text).join(', ');
   const parts = [];
   if (text('override')) parts.push(text('override') + ' from this design');
@@ -1210,6 +1211,7 @@ function settingsLine(plan, stockName, bodyTrack) {
   line = line[0].toUpperCase() + line.slice(1);
   for (const d of plan.dropped) line += ' ' + d;
   if (bodyTrack) line += ' Each label also sets ' + bodyTrack + ', gap or notch tracking.';
+  if (bodyLen) line += ' Each label also sets its length, ' + bodyLen + '.';
   return line;
 }
 const mmText = v => (+v.toFixed(1)).toString();
@@ -1238,22 +1240,17 @@ function presetSizeNotice(p, st) {
   return `The preset “${p.name}” is now ${+p.wMm} × ${+p.lMm} mm. This design is ${mmText(dotsToMm(st.W, st.dpi))} × ${mmText(dotsToMm(st.H, st.dpi))} mm.`;
 }
 // ---- the label's ZPL ----
-function toHex(bits, BPR, H) {
-  const hex = '0123456789ABCDEF'; let s = '';
-  for (let r = 0; r < H; r++) {
-    for (let b = 0; b < BPR; b++) { const v = bits[r * BPR + b]; s += hex[v >> 4] + hex[v & 15]; }
-    s += '\n';
-  }
-  return s;
-}
 // One label: r is the rendered bitmap { W, H, BPR, bits }; track is the body's media tracking from Kit.bodyTracking(), '^MNY'
-// or ''. A negative "start" (offset) trims that many rows off the top of the image instead of moving it up.
-function labelBody(r, rot180, qty, nudge, offsetDots, track) {
+// or '', and length its length from Kit.bodyLength(), '^LL<dots>' for continuous stock or ''. A negative "start" (offset)
+// trims that many rows off the top of the image instead of moving it up. The bitmap goes in ZPL's ASCII-compressed form
+// (Kit.gfa(), as the cable page sends it); the byte counts stay those of the bitmap.
+function labelBody(r, rot180, qty, nudge, offsetDots, track, length) {
   const po = rot180 ? 'N' : 'I';
   const down = (nudge.y | 0) + Math.round(offsetDots);
   const skip = Math.max(0, -down), H = r.H - skip;
   const bits = skip ? r.bits.subarray(skip * r.BPR) : r.bits, total = bits.length;
-  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n${track ? track + '\n' : ''}^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
+  const head = `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n${track ? track + '\n' : ''}${length ? length + '\n' : ''}`;
+  return `${head}^FO0,0^GFA,${total},${total},${r.BPR},${Kit.gfa({ bits, H, BPR: r.BPR })}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
 }
 /* designs:end */
 
@@ -1673,9 +1670,10 @@ function paintBits(canvas, { bits, W, H, BPR }) {
 
 // ---------- ZPL ----------
 // Orientation, width and gap tracking are sent with every job. track: the body's media tracking, from Kit.bodyTracking():
-// with no preset loaded the page sends ^MNY as the stand-alone pages did; with one loaded the body sends none.
-function labelZpl(d, values, qty, nudge, offsetDots = 0, track = '') {
-  return labelBody(renderBits(d, values), d.stock.feed === 'rot180', qty, nudge, offsetDots, track);
+// with no preset loaded the page sends ^MNY as the stand-alone pages did; with one loaded the body sends none. length:
+// Kit.bodyLength(), ^LL with the label's length for continuous stock, else ''.
+function labelZpl(d, values, qty, nudge, offsetDots = 0, track = '', length = '') {
+  return labelBody(renderBits(d, values), d.stock.feed === 'rot180', qty, nudge, offsetDots, track, length);
 }
 
 // ---------- print position ----------
@@ -1905,7 +1903,8 @@ async function doSave(explicit, print) {
       Kit.notice('designsave', esc(`“${d.name}” was changed on another device, so it was not saved here, and the label is printed as shown.`) + dismissLink('designsave'));
       return false;
     }
-    Kit.notice('designsave', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.') + ' The design is kept in this page. <button class="btn-link try-save">Try again</button>');
+    const why = e && e.message ? e.message : 'the bridge refused.';
+    Kit.notice('designsave', 'Not saved: ' + esc(/[.?]$/.test(why) ? why : why + '.') + ' The design is kept in this page. <button class="btn-link try-save">Try again</button>');
     return false;
   }
   Kit.notice('designsave', '');
@@ -2240,7 +2239,8 @@ function refreshPrintGate(n) {
   const offer = offerPreset(r, Kit.loadedStock()) ? ' <button class="btn-link make-preset">Make a stock preset for these labels</button>' : '';
   line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button>${offer} <button class="btn-link open-presets">Stock presets…</button></span>`;
   const loaded = Kit.loadedStock();
-  $('#sendLine').innerHTML = esc(settingsLine(Kit.settingsPlan(loaded ? loaded.settings : undefined, App.design.override), loaded && loaded.name, Kit.bodyTracking(loaded)))
+  $('#sendLine').innerHTML = esc(settingsLine(Kit.settingsPlan(loaded ? loaded.settings : undefined, App.design.override), loaded && loaded.name, Kit.bodyTracking(loaded),
+    Kit.bodyLength(loaded, labelDots(App.design).H)))
     + (loaded ? ' <button class="btn-link edit-loaded-preset">Edit</button>' : '');
   $('#nudgeNote').textContent = +trueDpmm(App.design.stock.dpi).toFixed(2);
   const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = printing || !n || !fit.ok;
@@ -2317,8 +2317,8 @@ $('#printBtn').addEventListener('click', async () => {
     if (!fit.ok) return;                                           // blocked: the line above the button gives the reasons
     const stock = Kit.loadedStock();
     const off = Math.round((+(stock && stock.offsetMm) || 0) * trueDpmm(d.stock.dpi));
-    const track = Kit.bodyTracking(stock);
-    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off, track)).join('');   // one job for all the rows, as before
+    const track = Kit.bodyTracking(stock), length = Kit.bodyLength(stock, labelDots(d).H);
+    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off, track, length)).join('');   // one job for all the rows, as before
     const note = fit.checked ? '' : ' The stock could not be checked.';
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
     // the page has just refreshed; when that read failed the kit asks again itself

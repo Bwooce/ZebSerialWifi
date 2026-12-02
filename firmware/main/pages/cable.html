@@ -518,26 +518,37 @@ let loaded = false, loading = false, saveTimer = null, saving = false, dirty = f
 const touched = new Set();   /* settings the user changed since the page opened */
 let rowsTouched = false;
 const canSave = () => loaded && Kit.state.store === 'ready';
-function saveNow() {
+// closing: the page is going away, so both writes are sent with keepalive, which outlives it. The browser allows
+// Kit.KEEPALIVE_MAX bytes for all such requests together; when the two bodies are larger they go without it.
+function saveNow(closing) {
   saveTimer = null;
   if (!canSave()) return;
   if (saving) { dirty = true; return; }
   saving = true;
-  Promise.all([Kit.store.put(COLL, 'settings', S), Kit.store.put(COLL, 'rows', rows)]).then(() => {
-    if (saveFailed) { saveFailed = false; Kit.notice('save', ''); }
-  }, e => {
-    if (!saveFailed) { saveFailed = true; Kit.notice('save', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')); }
-  }).then(() => { saving = false; if (dirty) { dirty = false; saveNow(); } });
+  const bytes = Kit.utf8Bytes(JSON.stringify(S)) + Kit.utf8Bytes(JSON.stringify(rows));
+  const ka = closing && bytes <= Kit.KEEPALIVE_MAX ? { keepalive: true } : undefined;
+  // allSettled: the save ends only when both writes have, so a second save never overlaps either of them
+  Promise.allSettled([Kit.store.put(COLL, 'settings', S, ka), Kit.store.put(COLL, 'rows', rows, ka)]).then(res => {
+    const bad = res.find(x => x.status === 'rejected');
+    if (!bad) {
+      if (saveFailed) { saveFailed = false; Kit.notice('save', ''); }
+    } else if (!saveFailed) {
+      const e = bad.reason;
+      saveFailed = true; Kit.notice('save', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.'));
+    }
+    saving = false;
+    if (dirty) { dirty = false; saveNow(); }
+  });
 }
 function scheduleSave() {
   if (!canSave()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, SAVE_MS);
 }
-function flushSave() {
+function flushSave(closing) {
   if (!saveTimer) return;
   clearTimeout(saveTimer);
-  saveNow();
+  saveNow(closing === true);
 }
 const saveSettings = scheduleSave;
 
@@ -662,45 +673,13 @@ function paint(canvas, r) {
 }
 
 // ---------- ZPL ----------
-/* ZPL's ASCII compression for ^GFA rows: a repeat count before a hex digit
- * (G..Y = 1..19, g..z = 20..400 in steps of 20, added together), "," fills
- * the rest of the row with 0, ":" repeats the previous row. */
-function repeatCode(n) {
-  let s = '';
-  while (n >= 400) { s += 'z'; n -= 400; }
-  if (n >= 20) { s += String.fromCharCode(0x67 + Math.floor(n / 20) - 1); n %= 20; }
-  if (n > 0) s += String.fromCharCode(0x47 + n - 1);
-  return s;
-}
-function compressRow(hex) {
-  const t = hex.replace(/0+$/, '');
-  if (!t) return ',';
-  let out = '';
-  for (let i = 0; i < t.length;) {
-    let j = i; while (j < t.length && t[j] === t[i]) j++;
-    const n = j - i;
-    out += (n > 1 ? repeatCode(n) : '') + t[i];
-    i = j;
-  }
-  return t.length < hex.length ? out + ',' : out;
-}
-function gfa({ bits, H, BPR }) {
-  const HEX = '0123456789ABCDEF';
-  let out = '', prev = null;
-  for (let y = 0; y < H; y++) {
-    let hex = '';
-    for (let b = 0; b < BPR; b++) { const v = bits[y * BPR + b]; hex += HEX[v >> 4] + HEX[v & 15]; }
-    out += hex === prev ? ':' : compressRow(hex);
-    prev = hex;
-  }
-  return out;
-}
 // track: the body's media tracking from Kit.bodyTracking(): ^MNY with no preset loaded, as before, else none (the head of
-// the job carries a preset's, and an unset one leaves the printer's own)
-function labelZpl(r, qty, track) {
+// the job carries a preset's, and an unset one leaves the printer's own). length: Kit.bodyLength(), ^LL for continuous
+// stock, else ''. The bitmap goes in ZPL's ASCII-compressed form (Kit.gfa()).
+function labelZpl(r, qty, track, length) {
   const total = r.BPR * r.H;
   // orientation and width go with every job: Label LIVE and other senders change them
-  return `^XA^PO${S.rot ? 'I' : 'N'}^PW${r.W}^LH0,0${track}^FO0,0^GFA,${total},${total},${r.BPR},${gfa(r)}^FS^PQ${Math.max(1, qty | 0)},0,1,Y^XZ\n`;
+  return `^XA^PO${S.rot ? 'I' : 'N'}^PW${r.W}^LH0,0${track}${length}^FO0,0^GFA,${total},${total},${r.BPR},${Kit.gfa(r)}^FS^PQ${Math.max(1, qty | 0)},0,1,Y^XZ\n`;
 }
 
 // ---------- rows ----------
@@ -817,7 +796,7 @@ $('#printBtn').addEventListener('click', async () => {
   if (n > 50 && !confirm(`Print ${n} labels?`)) return;
   flushSave();
   const stock = Kit.loadedStock();
-  const zpl = rendered.map(x => labelZpl(x.out, x.r.q, Kit.bodyTracking(stock))).join('');
+  const zpl = rendered.map(x => labelZpl(x.out, x.r.q, Kit.bodyTracking(stock), Kit.bodyLength(stock, x.out.H))).join('');
   const b = $('#printBtn'); b.disabled = true;
   showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} (${(zpl.length / 1024).toFixed(1)} KB) to the bridge…</span>`);
   const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined });
@@ -849,7 +828,7 @@ Kit.onChange(() => {
 syncSettings();
 renderRows();
 window.addEventListener('resize', refreshPreview);
-window.addEventListener('pagehide', flushSave);
+window.addEventListener('pagehide', () => flushSave(true));
 Kit.init({ slug: 'cable' }).then(() => { noteDpi(); loadStored(); });
 </script>
 </body>

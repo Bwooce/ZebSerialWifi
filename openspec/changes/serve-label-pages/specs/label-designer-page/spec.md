@@ -6,7 +6,7 @@ box elements on a label, rendered in the browser to a 1-bit image and printed as
 dragging and resizing SHALL be the page's own pointer handling, with no drawing library. What the editor shows
 SHALL be drawn by the renderer that prints.
 
-**Source**: `firmware/main/pages/designer.html` `Editor`, `renderBits()`, `labelZpl()`
+**Source**: `firmware/main/pages/designer.html` `Editor`, `renderBits()`, `labelZpl()`, `labelBody()`; `firmware/main/pages/kit.js` `gfa()`
 
 #### Scenario: Editor and print agree
 - **WHEN** an element is moved in the editor and the label is printed
@@ -46,7 +46,8 @@ SHALL NOT be stored. A save that is refused or fails MUST keep the work in the p
 
 #### Scenario: Bridge busy printing
 - **WHEN** a save times out because the bridge is passing a job to the printer
-- **THEN** the page SHALL keep the design, show that it is unsaved and offer to save again
+- **THEN** the page SHALL keep the design, show that it is unsaved, say "The bridge did not answer in time." and offer
+  to save again
 
 ### Requirement: Images stored at print size
 An imported image SHALL be scaled down, before it is stored, to no more than `IMG_SS` (8) samples per printer dot
@@ -172,14 +173,19 @@ the design's resolution changes.
 
 ### Requirement: What a print sends is shown
 Beside the Print button the Designer SHALL say what a print sends, from `Kit.settingsPlan()`: each setting and
-whether it comes from the design or the stock, any speed left out for being outside the printer's range, and, when no
-preset is loaded, that each label sets `^MNY`. With nothing set it SHALL say that the printer's own settings are used.
+whether it comes from the design or the stock, any speed left out for being outside the printer's range, that each
+label sets `^MNY` when no preset is loaded, and its `^LL` length for a continuous preset. With nothing set it SHALL
+say that the printer's own settings are used.
 
-**Source**: `firmware/main/pages/designer.html` `settingsLine()`, `refreshPrintGate()`; `firmware/main/pages/kit.js` `settingsPlan()`, `bodyTracking()`; `tools/test_designer.mjs`
+**Source**: `firmware/main/pages/designer.html` `settingsLine()`, `refreshPrintGate()`; `firmware/main/pages/kit.js` `settingsPlan()`, `bodyTracking()`, `bodyLength()`; `tools/test_designer.mjs`
 
 #### Scenario: No preset loaded
 - **WHEN** no stock preset matches the loaded labels
 - **THEN** the line SHALL say that each label also sets `^MNY`
+
+#### Scenario: Continuous preset loaded
+- **GIVEN** a continuous preset and a design 300 dots long
+- **THEN** the line SHALL say that each label also sets its length, `^LL300`
 
 ### Requirement: Check before printing
 Before printing the Designer SHALL refresh the reading and refuse, with the reasons, when the resolutions differ or

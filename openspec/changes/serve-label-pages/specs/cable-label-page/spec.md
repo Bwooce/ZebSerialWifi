@@ -46,8 +46,8 @@ most `STORED_MAX_ROWS` (200) stored rows SHALL be used. A setting the user chang
 The page SHALL start from these defaults: label 60 x 20 mm, cable diameter 3 mm, end margin 2.5 mm, margin by the
 wrap 1 mm, top and bottom margin 1.5 mm, largest letters 5 mm, font DIN Condensed, bold on, same size on, fold
 marks off, rotate 180° off. Changed settings and the rows SHALL be kept on the bridge, in the `page-cable`
-collection of the label store, 500 ms (`SAVE_MS`) after the last change, never two saves at once, and SHALL NOT be
-kept when the store is not ready.
+collection of the label store, 500 ms (`SAVE_MS`) after the last change, never two saves at once (a save ends when
+both its writes have), and SHALL NOT be kept when the store is not ready.
 
 **Source**: `firmware/main/pages/cable.html` `DEFAULTS`, `COLL`, `SAVE_MS`, `saveNow()`, `scheduleSave()`, `flushSave()` (items `settings` and `rows`)
 
@@ -63,6 +63,11 @@ kept when the store is not ready.
 - **WHEN** the user changes the cable diameter on one device and opens the page on another
 - **THEN** the page SHALL use the saved diameter
 
+#### Scenario: Page closed within the save delay
+- **WHEN** the user changes a row and closes the page before `SAVE_MS` has passed
+- **THEN** the page SHALL send the `settings` and `rows` writes at once with `keepalive`, when the two bodies together
+  are no larger than `Kit.KEEPALIVE_MAX` (64 KB), and without it otherwise
+
 ### Requirement: Rows, quantities and pasting
 The page SHALL hold rows of Line 1, Line 2 and a quantity of at least 1, kept on the bridge in `page-cable`, item
 `rows`, and SHALL skip rows with both lines empty. With no saved rows it SHALL start with one row,
@@ -76,13 +81,13 @@ The page SHALL hold rows of Line 1, Line 2 and a quantity of at least 1, kept on
 
 ### Requirement: ZPL with ASCII-compressed ^GFA
 Each row SHALL become one format
-`^XA^PO<N|I>^PW<width>^LH0,0<tracking>^FO0,0^GFA,<bytes>,<bytes>,<row bytes>,<data>^FS^PQ<qty>,0,1,Y^XZ`, with `I`
-when rotate 180° is on. `<tracking>` SHALL be `^MNY` when no stock preset is loaded and empty when one is
-(label-pages, Media tracking in the label body). Rows of data SHALL use ZPL ASCII compression: repeat counts G..Y
-(1 to 19) and g..z (20 to 400) and "," for trailing zeros. A row identical to the previous row SHALL be encoded as
-":"; otherwise an all-zero row as ",".
+`^XA^PO<N|I>^PW<width>^LH0,0<tracking><length>^FO0,0^GFA,<bytes>,<bytes>,<row bytes>,<data>^FS^PQ<qty>,0,1,Y^XZ`,
+with `I` when rotate 180° is on. `<tracking>` SHALL be `^MNY` when no stock preset is loaded and empty when one is
+(label-pages, Media tracking in the label body). `<length>` SHALL be `^LL` with the label's length in dots for a
+continuous preset, else empty (label-pages, Label length for continuous stock). `<data>` SHALL be the kit's
+compressed form (label-pages, Compressed bitmaps).
 
-**Source**: `firmware/main/pages/cable.html` `labelZpl()`, `gfa()` (the repeat test comes first), `compressRow()`, `repeatCode()`; `firmware/main/pages/kit.js` `bodyTracking()`
+**Source**: `firmware/main/pages/cable.html` `labelZpl()`; `firmware/main/pages/kit.js` `gfa()`, `bodyTracking()`, `bodyLength()`
 
 #### Scenario: Blank row of the bitmap
 - **WHEN** a bitmap row is all zero and the row before it is not
@@ -96,6 +101,10 @@ when rotate 180° is on. `<tracking>` SHALL be `^MNY` when no stock preset is lo
 - **WHEN** a bitmap row equals the previous row
 - **THEN** it SHALL be encoded as ":"
 
+#### Scenario: Same job as before the kit held the compressor
+- **WHEN** the cable page prints a label with no continuous preset loaded
+- **THEN** the format SHALL be byte for byte what the page sent when it held its own compressor
+
 #### Scenario: No preset loaded
 - **WHEN** no stock preset matches the loaded labels
 - **THEN** the format SHALL hold `^MNY`
@@ -103,6 +112,11 @@ when rotate 180° is on. `<tracking>` SHALL be `^MNY` when no stock preset is lo
 #### Scenario: Preset loaded
 - **WHEN** a stock preset matches the loaded labels
 - **THEN** the format SHALL hold no `^MN` command, and the preset's own tracking, if set, SHALL be at the head of the job
+
+#### Scenario: Continuous preset loaded
+- **GIVEN** a loaded preset with continuous tracking and a 20 mm label at 300 dpi (236 dots)
+- **WHEN** the page prints
+- **THEN** the format SHALL hold `^LH0,0^LL236^FO0,0` and no `^MN` command
 
 ### Requirement: Print through the bridge's /pstprnt
 The page SHALL send the whole batch as one job through the kit (label-pages, Printing through the kit), with the

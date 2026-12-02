@@ -155,9 +155,10 @@ printing.
 
 ### Requirement: When the kit asks the bridge
 The kit SHALL ask the bridge on page load, when the window regains focus, before a print and when the user asks,
-and MUST NOT ask on a timer. When `refreshing` is true it SHALL ask once more after `KIT_RECHECK_MS` (3000 ms).
+and MUST NOT ask on a timer. When `refreshing` is true it SHALL ask once more after `KIT_RECHECK_MS` (6000 ms),
+longer than the bridge's settle time before a read (`CFG_SETTLE_MS`, 5000 ms).
 
-**Source**: `firmware/main/pages/kit.js` `Kit.refresh()`, `KIT_RECHECK_MS`
+**Source**: `firmware/main/pages/kit.js` `Kit.refresh()`, `KIT_RECHECK_MS`; `firmware/main/printer_link.h` `CFG_SETTLE_MS`
 
 #### Scenario: Tab left open
 - **WHEN** a label page stays open and untouched for an hour
@@ -293,6 +294,53 @@ body's tracking never undoes a preset's own tracking (`^MNM`, `^MNN`) or the pri
 - **GIVEN** a loaded preset with continuous tracking
 - **WHEN** a page builds a label body
 - **THEN** the body SHALL hold no `^MN` command
+
+### Requirement: Label length for continuous stock
+`Kit.bodyLength(stock, dots)` SHALL return `^LL<dots>` when the loaded preset's tracking is continuous (`N`) and
+`dots` is 1 to `LABEL_LENGTH_MAX` (32000), else nothing. Both pages SHALL put it in every label body, after `^LH`,
+with the label's full length in dots, because on continuous media the printer cannot find the end of a label.
+
+**Source**: `firmware/main/pages/kit.js` `bodyLength()`, `LABEL_LENGTH_MAX`; `firmware/main/pages/cable.html` `labelZpl()`; `firmware/main/pages/designer.html` `labelBody()`; `tools/test_kit.mjs`
+
+#### Scenario: Continuous preset
+- **GIVEN** a loaded preset with tracking `N` and a design 300 dots long
+- **WHEN** a page builds a label body
+- **THEN** the body SHALL hold `^LL300`
+
+#### Scenario: Gap stock
+- **WHEN** the loaded preset's tracking is `Y`, `M` or unset, or no preset is loaded
+- **THEN** the body SHALL hold no `^LL`
+
+### Requirement: Compressed bitmaps
+Both pages SHALL send a label's bitmap as `^GFA` data in ZPL's ASCII compression, from `Kit.gfa()`: repeat counts
+G..Y (1 to 19) and g..z (20 to 400 in steps of 20), added together, before a hex digit; "," for zeros to the end of a
+row; ":" for a row the same as the one before. The byte counts of `^GFA` SHALL stay those of the bitmap.
+
+**Source**: `firmware/main/pages/kit.js` `gfa()`, `compressRow()`, `repeatCode()`; `tools/test_kit.mjs`; Zebra ZPL II Programming Guide (`^GF`, data compression)
+
+#### Scenario: Zeros to the end of a row
+- **WHEN** a row is `FFFF00`
+- **THEN** it SHALL be encoded as `JF,` (four F, then the comma)
+
+#### Scenario: A run of 50
+- **WHEN** a row is 50 hex digits `A`
+- **THEN** it SHALL be encoded as `hPA` (40 and 10)
+
+### Requirement: Store requests from the kit
+`Kit.store` SHALL turn a request that fails to connect or runs out of time into the kit's sentence ("The bridge could
+not be reached." or "The bridge did not answer in time."), for `get`, `put`, `del` and `list`, and SHALL pass on the
+bridge's own sentence for a refusal. A write's limit SHALL be `KIT_STORE_MS` (8000 ms) plus `KIT_STORE_KB_MS`
+(100 ms) per KB of body, at most `KIT_STORE_MAX_MS` (65000 ms), past the bridge's `STORE_PUT_MAX_MS`.
+
+**Source**: `firmware/main/pages/kit.js` `Kit.store`, `netText()`, `storeLimitMs()`, `KIT_STORE_MS`, `KIT_STORE_KB_MS`, `KIT_STORE_MAX_MS`; `tools/test_kit.mjs`
+
+#### Scenario: Save while the bridge is busy
+- **WHEN** a store write gets no answer within its limit
+- **THEN** it SHALL reject with "The bridge did not answer in time."
+
+#### Scenario: Largest item
+- **WHEN** a page writes a 256 KB item
+- **THEN** the limit SHALL be 33600 ms
 
 ### Requirement: Stock changed notice
 When a fresh reading names a different loaded stock from the one the page is working with, the kit SHALL show a
