@@ -721,6 +721,7 @@ const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 const DARKNESS_MIN = 0, DARKNESS_MAX = 30;
 const SPEED_MIN = 2, SPEED_MAX = 6, SPEED_MAX_12DPMM = 4;
 const speedMax = dpmm => (dpmm === 12 ? SPEED_MAX_12DPMM : SPEED_MAX);
+const KIT_SPEED_MAX = 14;               // the kit's own ^PR limit in settingsZpl(): what it sends, as the send line says
 // A stock preset's sizes and where its printable area starts, from the top of the tag, in mm.
 const PRESET_MM_MIN = 1, PRESET_MM_MAX = LABEL_MM_MAX;
 const PRESET_OFFSET_MIN_MM = -2, PRESET_OFFSET_MAX_MM = 20;
@@ -1180,7 +1181,7 @@ const METHOD_WORDS = { D: 'direct thermal', T: 'thermal transfer' };
 const TRACKING_WORDS = { Y: 'gap or notch tracking', M: 'black mark tracking', N: 'continuous media' };
 function settingsLine(stock, override) {
   const s = (stock && stock.settings) || {}, o = override || {}, fromDesign = [], fromStock = [];
-  const ok = { darkness: v => Number.isInteger(v) && v >= 0 && v <= 30, speed: v => Number.isInteger(v) && v >= 2 && v <= 14 };
+  const ok = { darkness: v => Number.isInteger(v) && v >= DARKNESS_MIN && v <= DARKNESS_MAX, speed: v => Number.isInteger(v) && v >= SPEED_MIN && v <= KIT_SPEED_MAX };
   for (const k of ['darkness', 'speed']) {
     if (ok[k](o[k])) fromDesign.push(`${k} ${o[k]}`);
     else if (stock && ok[k](s[k])) fromStock.push(`${k} ${s[k]}`);
