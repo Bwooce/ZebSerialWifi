@@ -19,7 +19,7 @@ const ctx = vm.createContext({});
 const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
   applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem, mergeRows, planIndexWrite,
-  listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, presetFormOf, presetMatches, mmForDots, elementsOutside,
+  listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, presetFormOf, pruneBad, touchEntry, presetMatches, mmForDots, elementsOutside,
   presetSizeNotice, labelBody, toHex, offerPreset, overrideAtDpi, mmText, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
   utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
@@ -897,4 +897,39 @@ test('a linked preset of another size is offered, never applied silently', () =>
   assert.equal(D.presetSizeNotice({ name: 'x', wMm: null, lMm: 60 }, { dpi: 203, W: 1, H: 1 }), '');
   assert.equal(D.elementsOutside([{ x: 0, y: 0, w: 100, h: 50 }, { x: 150, y: 0, w: 20, h: 10 }], 160, 480), 1);   // 150 + 20 = 170 > 160
   assert.equal(D.elementsOutside([{ x: 0, y: 0, w: 160, h: 480 }], 160, 480), 0);
+});
+
+test('print rows: an interleaving of this page\'s change and a row stored elsewhere', () => {
+  const one = (t, q = 1) => ({ rows: [{ v: { A: t }, q }], used: 5 });
+  const base = new Map([['d1', one('mine')], ['d2', one('theirs')]]);          // as this page last read the item
+  // another device stored d3 meanwhile; this page changes d1 and deletes d2
+  const stored = new Map([...base, ['d3', one('other')]]);
+  const out = D.mergeRows(stored, new Map([['d1', one('typed', 2)], ['d2', null]]));
+  assert.deepEqual([...out.keys()].sort(), ['d1', 'd3']);
+  assert.equal(out.get('d1').rows[0].v.A, 'typed');
+  // the copy a closing page sends (its last read, with its changes) holds its own change and what it last read
+  const closing = D.mergeRows(base, new Map([['d1', one('typed')]]));
+  assert.deepEqual([...closing.keys()].sort(), ['d1', 'd2']);
+  assert.equal(D.rowsItem(closing).d1.rows[0].v.A, 'typed');
+});
+
+test('touch keeps a pending save: its name, size and saved time', () => {
+  const stored = [{ id: 'a', name: 'Old', dpi: 203, W: 100, H: 100, presetId: null, lastUsed: 1, saved: 10 }];
+  const pending = { id: 'a', name: 'New', dpi: 203, W: 200, H: 100, presetId: 'p', lastUsed: 5, saved: 50 };
+  same(D.touchEntry('a', pending, stored, stored, 99), { id: 'a', name: 'New', dpi: 203, W: 200, H: 100, presetId: 'p', lastUsed: 99, saved: 50 });
+  // with nothing pending, the stored entry is touched and its saved time is carried
+  same(D.touchEntry('a', undefined, stored, [], 99), { id: 'a', name: 'Old', dpi: 203, W: 100, H: 100, presetId: null, lastUsed: 99, saved: 10 });
+  // the stored index unreadable: the page's own entry
+  same(D.touchEntry('a', undefined, null, stored, 99).name, 'Old');
+  assert.equal(D.touchEntry('b', undefined, stored, stored, 99), null);       // not an indexed design
+  assert.equal(D.touchEntry('a', null, stored, stored, 99), null);            // deleted on this page
+  // as the index merge sees it: the touched pending entry still wins over the stored one by its saved time, with the later lastUsed
+  const merged = D.applyIndexChanges(stored, new Map([['a', D.touchEntry('a', pending, stored, stored, 99)]]));
+  assert.equal(merged[0].name, 'New'); assert.equal(merged[0].saved, 50); assert.equal(merged[0].lastUsed, 99);
+});
+
+test('unreadable designs are forgotten once gone from the listing or changed in size', () => {
+  const bad = new Map([['a', 100], ['b', 200], ['c', 300], ['d', null]]);
+  const kept = D.pruneBad(bad, [{ id: 'a', size: 100 }, { id: 'b', size: 250 }, { id: 'd', size: 5 }]);
+  assert.deepEqual(plain([...kept]), [['a', 100]]);   // b changed size, c is gone, d's size was not known
 });

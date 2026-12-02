@@ -24,6 +24,7 @@ const STOCK_OFFSET_MAX_MM = 20;
 const DARKNESS_MIN = 0, DARKNESS_MAX = 30;        /* ~SD */
 const SPEED_MIN = 2, SPEED_MAX = 14;              /* ^PR; what a stored preset may hold (the cleaner's range) */
 const PRINT_SPEED_MAX = 6, PRINT_SPEED_MAX_12DPMM = 4;   /* ^PR the printer takes: 2 to 6, and 2 to 4 at 12 dots/mm */
+const KEEPALIVE_MAX = 64 * 1024;  /* bytes: the most a browser lets a keepalive request carry */
 const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 
 /* A number from an integer or a plain decimal integer string (form fields); NaN for anything else ('9.5', '0x10', '1e1'). */
@@ -132,6 +133,17 @@ function settingsPlan(settings, override, dpmm) {
  */
 function bodyTracking(stock) {
   return stock ? '' : '^MNY';
+}
+
+/* Bytes of a string as UTF-8. */
+function utf8Bytes(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1; else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c < 0xDC00) { n += 4; i++; } else n += 3;
+  }
+  return n;
 }
 
 /* The preset nearest to lengthMm within STOCK_MATCH_MM, comparing pitchMm when it is a number, else lMm. */
@@ -442,11 +454,17 @@ function createKit(env) {
         });
       });
     },
-    put: function (coll, id, value) {
+    /* o.keepalive: the request outlives the page, for a page that is closing; refused over KEEPALIVE_MAX bytes. */
+    put: function (coll, id, value, o) {
       return checked(coll, id, function () {
         const e = notReady();
         if (e) return Promise.reject(e);
-        return kfetch(storeUrl(coll, id), { method: 'PUT', body: JSON.stringify(value) }).then(function (r) {
+        const body = JSON.stringify(value), opts = { method: 'PUT', body: body };
+        if (o && o.keepalive) {
+          if (utf8Bytes(body) > KEEPALIVE_MAX) return Promise.reject(new Error('That is too large to send as the page closes.'));
+          opts.keepalive = true;
+        }
+        return kfetch(storeUrl(coll, id), opts).then(function (r) {
           if (!r.ok) throw storeFail(r);
         });
       });
@@ -550,6 +568,7 @@ function createKit(env) {
   Kit.loadedStock = function () { return matchStock(stockCache, lengthMm()); };
   Kit.settingsZpl = settingsZpl;
   Kit.bodyTracking = bodyTracking;
+  Kit.KEEPALIVE_MAX = KEEPALIVE_MAX;
   /* What a print sends at the head of the job to the printer as last read, and what it leaves out (see settingsPlan). */
   Kit.settingsPlan = function (settings, override) {
     const p = st.printer;
@@ -624,7 +643,7 @@ function createKit(env) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, PRINT_SPEED_MAX, PRINT_SPEED_MAX_12DPMM, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
+  module.exports = { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, PRINT_SPEED_MAX, PRINT_SPEED_MAX_12DPMM, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
     STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

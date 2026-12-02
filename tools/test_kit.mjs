@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
+const { createKit, settingsZpl, settingsPlan, bodyTracking, printSpeedMax, utf8Bytes, KEEPALIVE_MAX, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
   STOCK_NAME_MAX } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
@@ -109,7 +109,7 @@ function rig(routes) {
   const env = {
     fetch(url, o = {}) {
       const key = (o.method || 'GET') + ' ' + url;
-      calls.push({ key, body: o.body });
+      calls.push({ key, body: o.body, keepalive: o.keepalive });
       const r = routes[key];
       const v = typeof r === 'function' ? r(o) : r;
       if (v === undefined) throw new Error('no route ' + key);
@@ -491,6 +491,20 @@ test('Kit.print: the design\'s override replaces the preset\'s darkness', async 
   await kit.init({ slug: 'designer' });
   await kit.print('^XA^XZ', { settings: { ...none, darkness: 9, tracking: 'M' }, override: { darkness: 21, speed: null } });
   eq(calls.find((c) => c.key === 'POST /pstprnt').body, '~SD21^XA^MNM^XZ^XA^XZ');
+});
+
+test('Kit.store.put: keepalive is passed on, and refused over 64 KB', async () => {
+  const { kit, calls } = rig(base({ 'PUT /api/store/page-designer/rows': { status: 200 } }));
+  await kit.init({ slug: 'designer' });
+  await kit.store.put('page-designer', 'rows', { a: 1 });
+  eq(calls.at(-1).keepalive, undefined);
+  await kit.store.put('page-designer', 'rows', { a: 1 }, { keepalive: true });
+  eq(calls.at(-1).keepalive, true);
+  eq(KEEPALIVE_MAX, 65536);
+  const n = calls.length;
+  await assert.rejects(kit.store.put('page-designer', 'rows', { a: 'x'.repeat(KEEPALIVE_MAX) }, { keepalive: true }), /too large/);
+  eq(calls.length, n);                                  // nothing was sent
+  eq(utf8Bytes('a\u00e9\u20ac'), 1 + 2 + 3);
 });
 
 const STORED = [{ id: 'a', name: 'A', wMm: 20, lMm: 20, pitchMm: null, offsetMm: 0, settings: { ...none } }, { id: 'junk', mystery: 1 }, 'text', { id: 'b', name: 'B', lMm: 60 }];

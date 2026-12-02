@@ -934,6 +934,21 @@ function listedIds(items, bad, indexIds) {
   const inIndex = new Set(indexIds);
   return items.filter(i => designIdOk(i.id) && (inIndex.has(i.id) || bad.get(i.id) !== i.size)).map(i => i.id);
 }
+// The unreadable bodies still unreadable: those whose id is in the listing at the size they had when refused. An id gone
+// from the listing, or whose size changed (another device repaired or replaced it), is forgotten.
+function pruneBad(bad, items) {
+  const size = new Map(items.map(i => [i.id, i.size]));
+  return new Map([...bad].filter(([id, sz]) => size.has(id) && size.get(id) === sz));
+}
+// The index entry for a print counted as a use of design `id`: lastUsed moves to `now` and the saved time stays as it was,
+// so a print is never taken for a change on another device. The base is this page's pending entry for the id when it has
+// one (a save not yet in the stored index keeps its name, size and saved time), else the stored entry, else the page's
+// own. null when there is nothing to touch, or the design is deleted on this page.
+function touchEntry(id, pending, stored, index, now) {
+  if (pending === null) return null;
+  const e = pending || (stored && stored.find(x => x.id === id)) || (index || []).find(x => x.id === id);
+  return e ? { id: e.id, name: e.name, dpi: e.dpi, W: e.W, H: e.H, presetId: e.presetId, lastUsed: now, saved: e.saved || 0 } : null;
+}
 // listIds: the ids the bridge lists (without "index"). missing: listed but not in the index; gone: in the index only.
 function indexMismatch(listIds, index) {
   const have = new Set(index.map(e => e.id)), listed = new Set(listIds);
@@ -1754,6 +1769,7 @@ const Designs = {
   async reconcile(listing, stored) {
     const r = listing || await Kit.store.list(DESIGN_COLL);
     this.sizes = new Map(r.items.map(i => [i.id, i.size]));
+    this.bad = pruneBad(this.bad, r.items);          // an unreadable body that is gone or has changed is forgotten
     const s = stored || await this.readStored();
     const base = applyIndexChanges(s.stored, this.changes), ids = listedIds(r.items, this.bad, base.map(e => e.id));
     const dec = indexMismatch(ids, base);
@@ -1821,13 +1837,13 @@ const Designs = {
     this.changes.set(id, null); this.loaded.delete(id); this.bad.delete(id);
     await this.merge(await this.readOrNull());
   },
-  // a print counts as a use: lastUsed moves to now, merged into the stored index like a save. Its saved time is carried
-  // as it was, so a print is never taken for a change on another device.
+  // a print counts as a use: lastUsed moves to now, merged into the stored index like a save (see touchEntry(): a save of
+  // this page not yet in the stored index stays pending, with its saved time)
   async touch(id) {
     if (!this.ready()) return;
-    const s = await this.readOrNull(), e = (s && s.stored.find(x => x.id === id)) || (this.index || []).find(x => x.id === id);
+    const s = await this.readOrNull(), e = touchEntry(id, this.changes.has(id) ? this.changes.get(id) : undefined, s && s.stored, this.index, Date.now());
     if (!e) return;
-    this.changes.set(id, { id: e.id, name: e.name, dpi: e.dpi, W: e.W, H: e.H, presetId: e.presetId, lastUsed: Date.now(), saved: e.saved || 0 });
+    this.changes.set(id, e);
     await this.merge(s);
   }
 };
@@ -2068,6 +2084,7 @@ const ROWS_ITEM = 'rows';
 const rowMap = new Map();      // design id -> { rows, used }
 const rowChanges = new Map();  // design id -> { rows, used }, or null for a deleted design: not yet written
 let rowsLoaded = false, rowsLoading = false, rowsTimer = null, rowsFlushing = false, rowsAgain = false;
+let rowsBase = null;           // the stored item as last read or written by this page (a Map), for a write as the page closes
 function getRows() {
   const r = App.design && rowMap.get(App.design.id);
   return r && r.rows.length ? r.rows : [{ v: {}, q: 1 }];
@@ -2100,7 +2117,9 @@ async function flushRows() {
   const sent = new Map(rowChanges);
   try {
     const stored = cleanRows(await Kit.store.get(PREF_COLL, ROWS_ITEM));
-    await Kit.store.put(PREF_COLL, ROWS_ITEM, rowsItem(mergeRows(stored, sent)));
+    const merged = mergeRows(stored, sent);
+    await Kit.store.put(PREF_COLL, ROWS_ITEM, rowsItem(merged));
+    rowsBase = merged;
     for (const [id, e] of sent) if (rowChanges.get(id) === e) rowChanges.delete(id);
     Kit.notice('rowsave', '');
   } catch (e) {
@@ -2113,15 +2132,31 @@ function loadRows() {
   if (rowsLoaded || rowsLoading || Kit.state.store !== 'ready') return Promise.resolve();
   rowsLoading = true;
   return Kit.store.get(PREF_COLL, ROWS_ITEM).then(raw => {
-    for (const [id, e] of cleanRows(raw)) if (!rowMap.has(id)) rowMap.set(id, e);   // rows typed meanwhile are kept
+    rowsBase = cleanRows(raw);
+    for (const [id, e] of rowsBase) if (!rowMap.has(id)) rowMap.set(id, e);   // rows typed meanwhile are kept
     rowsLoaded = true;
     Kit.notice('rowread', '');
+    saveRows();                                       // rows typed while the read was in flight are written now
     if (App.design && rowMap.has(App.design.id)) renderPrint();
   }, () => {
     Kit.notice('rowread', 'The saved print rows could not be read, so print rows are not saved. Use Check again to try once more.');
   }).then(() => { rowsLoading = false; });
 }
-window.addEventListener('pagehide', () => { if (rowsTimer) { clearTimeout(rowsTimer); flushRows(); } });
+// Rows are written at once when a row field loses focus and when the page is hidden (a tab switch, or a phone's app
+// switch), while the usual read-then-write can still finish. On pagehide there is no time for the read: when rows are
+// still unsaved, this page's merged copy (the item it last read or wrote, with its changes) is sent in one PUT with
+// keepalive, which outlives the page. The browser limits such a body to Kit.KEEPALIVE_MAX bytes, so a larger one is
+// not sent and the rows are lost with the page.
+function flushRowsNow() { if (rowsTimer) { clearTimeout(rowsTimer); rowsTimer = null; } flushRows(); }
+function rowsOnClose() {
+  if (rowsTimer) { clearTimeout(rowsTimer); rowsTimer = null; }
+  if (!rowsLoaded || !rowsBase || !rowChanges.size || Kit.state.store !== 'ready') return;
+  const item = rowsItem(mergeRows(rowsBase, rowChanges));
+  if (utf8Len(JSON.stringify(item)) > Kit.KEEPALIVE_MAX) return;
+  Kit.store.put(PREF_COLL, ROWS_ITEM, item, { keepalive: true }).catch(() => {});
+}
+window.addEventListener('pagehide', rowsOnClose);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushRowsNow(); });
 
 function renderDesignSelect() {
   const sel = $('#designSelect');
@@ -2232,9 +2267,12 @@ function refreshPreview() {
 $('#rows').addEventListener('input', () => { setRows(readRows()); refreshPrintSummary(); clearStatusOnEdit(); });
 $('#rows').addEventListener('focusin', e => { const tr = e.target.closest('tr'); if (tr) setActiveRow(+tr.dataset.row); });
 $('#rows').addEventListener('focusout', e => {
-  const inp = e.target; if (!inp.classList.contains('value')) return;
-  const v = designVars(App.design).find(x => x.name === inp.dataset.var);
-  if (v && v.format !== 'text') { const f = formatValue(inp.value, v.format); if (f != null) inp.value = f; setRows(readRows()); }
+  const inp = e.target;
+  if (inp.classList.contains('value')) {
+    const v = designVars(App.design).find(x => x.name === inp.dataset.var);
+    if (v && v.format !== 'text') { const f = formatValue(inp.value, v.format); if (f != null) inp.value = f; setRows(readRows()); }
+  }
+  if (inp.tagName === 'INPUT') flushRowsNow();       // leaving a row field writes the rows at once
 });
 $('#rows').addEventListener('click', e => {
   const b = e.target.closest('.rm-btn'); if (!b) return;
