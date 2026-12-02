@@ -15,7 +15,7 @@ const dblock = page.match(/\/\* designs:begin \*\/([\s\S]*?)\/\* designs:end \*\
 assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
 const D = vm.runInNewContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, dotsPerMm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
-  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs });`, {});
+  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM });`, {});
 // objects made in the other context have its prototypes, so compare plain copies
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const same = (a, b) => assert.deepEqual(plain(a), b);
@@ -325,4 +325,67 @@ test('stored page settings are taken field by field', () => {
   same(D.cleanPrefs({ grid: false, ox: -7, oy: 12, fit: { area: 'left', margin: 2.5, trim: false } }),
     { grid: false, snap: true, oneBit: true, ox: -7, oy: 12, fit: { area: 'left', margin: 2.5, trim: false, rotate: true } });
   same(D.cleanPrefs([]), plain(D.cleanPrefs(null)));
+});
+
+
+// ---------------- fit before printing, judged in millimetres ----------------
+// a printer reading as the page builds it: label size in dots over the true pitch
+const reading = (dpi, wDots, lDots) => { const p = dpi / 25.4; return { dpmm: dpi === 300 ? 12 : 8, dpi, wMm: wDots / p, lMm: lDots / p }; };
+const design = (dpi, W, H) => ({ stock: { W, H, dpi } });
+
+test('fit: 60 x 40 mm at 300 dpi passes on a 60 x 40 mm label read as 709 x 472', () => {
+  // design 720 x 480 dots is 720 / 12 = 60 by 480 / 12 = 40 mm; the label is 709 / 11.811 = 60.03 by 472 / 11.811 = 39.96 mm
+  const r = D.fitCheck(design(300, 720, 480), reading(300, 709, 472), null);
+  assert.equal(r.ok, true); assert.equal(r.checked, true);
+  // a design sized from that reading (709 x 472 dots) is 709 / 12 = 59.08 by 39.33 nominal mm: smaller, so it passes
+  assert.equal(D.fitCheck(design(300, 709, 472), reading(300, 709, 472), null).ok, true);
+});
+
+test('fit: the old file 192 x 216 at 203 dpi passes on its label at 203 dpi', () => {
+  // 192 / 8 = 24 and 216 / 8 = 27 nominal mm; a 24 x 27 mm label read as 191 x 215 dots is 23.9 x 26.9 mm: 0.1 over, inside 1.0
+  assert.equal(D.fitCheck(design(203, 192, 216), reading(203, 191, 215), null).ok, true);
+});
+
+test('fit: 60 mm long on a 27 mm label is refused and the sentence names both', () => {
+  // 480 / 8 = 60 mm; the label is 216 / 7.992 = 27.03 mm
+  const r = D.fitCheck(design(203, 200, 480), reading(203, 400, 216), null);
+  assert.equal(r.ok, false);
+  assert.equal(r.why.length, 1);
+  assert.equal(r.why[0], 'The design is 60.0 mm long but the label in the printer is 27.0 mm long.');
+});
+
+test('fit: 1.0 mm over passes, 1.1 mm over is refused', () => {
+  // label 240 x 240 dots at 300 dpi read with a pitch of exactly 12 (20 mm): 252 / 12 = 21.0 is 1.0 over, 253 / 12 = 21.08 is over by more
+  const lab = { dpmm: 12, dpi: 300, wMm: 20, lMm: 20 };
+  assert.equal(D.fitCheck(design(300, 252, 240), lab, null).ok, true);
+  assert.equal(D.fitCheck(design(300, 240, 252), lab, null).ok, true);
+  const over = D.fitCheck(design(300, 253, 240), lab, null);
+  assert.equal(over.ok, false);
+  assert.equal(over.why[0], 'The design is 21.1 mm wide but the label in the printer prints 20.0 mm.');
+  assert.equal(D.FIT_TOL_MM, 1.0);
+});
+
+test('fit: a refusal never shows two equal numbers', () => {
+  same(D.mmPair(21.04, 21.0), ['21.04', '21.00']);   // one decimal would both read 21.0
+  same(D.mmPair(60, 27), ['60.0', '27.0']);
+  same(D.mmPair(5, 5), ['5.0', '5.0']);              // truly equal stays as it is
+});
+
+test('fit: the loaded stock\'s printable size counts, and is named', () => {
+  const lab = reading(203, 400, 480);                           // a 50 x 60 mm label
+  // a 40 mm long design fits the label but not a 27 mm printable stock
+  const r = D.fitCheck(design(203, 200, 320), lab, { wMm: 50, lMm: 27 });
+  assert.equal(r.ok, false);
+  assert.equal(r.why[0], 'The design is 40.0 mm long but the loaded stock is 27.0 mm long.');
+  // with no preset the reading alone decides
+  assert.equal(D.fitCheck(design(203, 200, 320), lab, null).ok, true);
+  // a stock without a printable size is ignored
+  assert.equal(D.fitCheck(design(203, 200, 320), lab, { name: 'x' }).ok, true);
+});
+
+test('fit: resolution first, then no reading', () => {
+  assert.match(D.fitCheck(design(203, 100, 100), reading(300, 576, 300), null).why[0], /^This design is 203 dpi and the printer is 300 dpi\.$/);
+  assert.match(D.fitCheck(design(203, 100, 100), { dpmm: 24, dpi: null, wMm: 0, lMm: 0 }, null).why[0], /not supported/);
+  const none = D.fitCheck(design(203, 100, 100), null, null);
+  assert.equal(none.ok, true); assert.equal(none.checked, false);
 });

@@ -453,8 +453,8 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
         <div class="preview-cap" id="previewCap"></div>
       </div>
       <div class="summary"><span class="muted" id="sumRows"></span><strong class="num" id="sumLabels"></strong></div>
-      <div class="stock-line" id="stockLine"></div>
-      <button class="btn btn-primary btn-lg" id="printBtn">Print</button>
+      <div class="stock-line" id="stockLine">Reading the bridge…</div>
+      <button class="btn btn-primary btn-lg" id="printBtn" disabled>Print</button>
       <div class="status hidden" id="status"></div>
 
       <details class="settings" id="printerSettings">
@@ -464,7 +464,7 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
           <div class="full"><button class="btn check-again">Check again</button></div>
           <div class="field"><label for="nudgeX">Nudge across</label><div class="unit-input"><input type="number" id="nudgeX" data-setting="ox" step="1"><span>dots</span></div></div>
           <div class="field"><label for="nudgeY">Nudge along</label><div class="unit-input"><input type="number" id="nudgeY" data-setting="oy" step="1"><span>dots</span></div></div>
-          <div class="full settings-note">8 dots = 1 mm. Positive moves the print right / further down the tag.</div>
+          <div class="full settings-note"><span id="nudgeNote">8</span> dots = 1 mm. Positive moves the print right / further down the tag.</div>
         </div>
       </details>
     </aside>
@@ -840,6 +840,43 @@ function cleanPrefs(raw) {
            fit: { area: FIT_AREAS.includes(f.area) ? f.area : D.fit.area, margin: isNum(f.margin) && f.margin >= 0 && f.margin <= 50 ? f.margin : D.fit.margin,
                   trim: b(f.trim, D.fit.trim), rotate: b(f.rotate, D.fit.rotate) } };
 }
+
+// ---- fit before printing ----
+// Judged in millimetres. The design's side is its dots over the nominal dots per mm of its dpi (8 or 12), the size the
+// user chose; the label's side is the reading's dots over the true dots per mm. It fits when it is no more than
+// FIT_TOL_MM larger on either side, so the nominal and true pitch (1.6 per cent apart at 300 dpi) do not refuse it.
+const FIT_TOL_MM = 1.0;
+const DPI_OF_DPMM = { 8: 203, 12: 300 };
+// Two sizes to show, to one decimal; two decimals when rounding would make them look equal.
+function mmPair(a, b) {
+  const x = a.toFixed(1), y = b.toFixed(1);
+  return x === y && a !== b ? [a.toFixed(2), b.toFixed(2)] : [x, y];
+}
+// r: { dpmm, dpi, wMm, lMm } as the page reads the printer (wMm and lMm are 0 when the dots are missing), or null for no
+// reading. stock: the loaded preset ({ wMm, lMm } printable size) or null. Returns { ok, checked, why }.
+function fitCheck(d, r, stock) {
+  const why = [];
+  if (!r) return { ok: true, checked: false, why };
+  if (!r.dpi) {
+    why.push(`The printer's resolution (${r.dpmm} dots/mm) is not supported. This page prints at 8 dots/mm (203 dpi) or 12 dots/mm (300 dpi).`);
+  } else if (d.stock.dpi !== r.dpi) {
+    why.push(`This design is ${d.stock.dpi} dpi and the printer is ${r.dpi} dpi.`);
+  } else {
+    const g = dotsPerMm(d.stock.dpi), dw = d.stock.W / g, dl = d.stock.H / g, sOk = stock && stock.wMm > 0 && stock.lMm > 0;
+    const side = (dm, labelMm, stockMm, wide) => {
+      // the smaller limit decides, and the sentence names it: the loaded stock when its printable size is the smaller
+      const useStock = sOk && (!(labelMm > 0) || stockMm <= labelMm);
+      const lim = useStock ? stockMm : labelMm;
+      if (!(lim > 0) || dm <= lim + FIT_TOL_MM + 1e-9) return;
+      const [a, b] = mmPair(dm, lim);
+      why.push(wide ? `The design is ${a} mm wide but ${useStock ? 'the loaded stock' : 'the label in the printer'} prints ${b} mm.`
+                    : `The design is ${a} mm long but ${useStock ? 'the loaded stock' : 'the label in the printer'} is ${b} mm long.`);
+    };
+    side(dw, r.wMm, sOk ? stock.wMm : 0, true);
+    side(dl, r.lMm, sOk ? stock.lMm : 0, false);
+  }
+  return { ok: !why.length, checked: true, why };
+}
 /* designs:end */
 
 const ptToDots = (pt, dpi) => pt * dpi / 72;
@@ -909,7 +946,6 @@ window.addEventListener('pagehide', () => { if (prefsTimer) { clearTimeout(prefs
 
 // ---------- the printer, as the kit read it ----------
 // The kit holds what the bridge reported. Reported 8 dots/mm is 203 dpi and 12 is 300 dpi; anything else is not supported.
-const DPI_OF_DPMM = { 8: 203, 12: 300 };
 function printerRead() {
   const p = Kit.state.printer;
   if (!p || !(p.dpmm > 0)) return null;
@@ -918,21 +954,10 @@ function printerRead() {
   return { dpmm: p.dpmm, dpi: DPI_OF_DPMM[p.dpmm] || null, wDots, lDots, wMm: wDots / pitch, lMm: lDots / pitch };
 }
 const mmText = v => (+v.toFixed(1)).toString();
-// Blocking check before printing: resolution first, then the design's size in dots against the label the printer reported.
-// With no reading nothing is blocked and `checked` is false.
+// Blocking check before printing (fitCheck in the designs block). With no reading nothing is blocked and `checked` is false.
 function checkFit(d) {
-  const r = printerRead(), why = [];
-  if (!r) return { ok: true, checked: false, why, r };
-  if (!r.dpi) {
-    why.push(`The printer's resolution (${r.dpmm} dots/mm) is not supported. This page prints at 8 dots/mm (203 dpi) or 12 dots/mm (300 dpi).`);
-  } else if (d.stock.dpi !== r.dpi) {
-    why.push(`This design is ${d.stock.dpi} dpi and the printer is ${r.dpi} dpi.`);
-  } else {
-    const { W, H } = labelDots(d);
-    if (r.wDots && W > r.wDots) why.push(`The design is ${mmText(designMm(d).w)} mm wide but the label in the printer prints ${mmText(r.wMm)} mm.`);
-    if (r.lDots && H > r.lDots) why.push(`The design is ${mmText(designMm(d).l)} mm long but the label in the printer is ${mmText(r.lMm)} mm long.`);
-  }
-  return { ok: !why.length, checked: true, why, r };
+  const r = printerRead(), stock = Kit.loadedStock();
+  return Object.assign(fitCheck(d, r, stock), { r });
 }
 // The printer's state as a sentence and a level ('ok', 'err' or '' for unknown), from the bridge's /api/status.
 function printerState() {
@@ -1557,8 +1582,9 @@ function refreshPrintGate(n) {
     text = `Label in the printer: ${r.wDots && r.lDots ? `${mmText(r.wMm)} × ${mmText(r.lMm)} mm at ` : ''}${r.dpi} dpi${stock ? ' · ' + esc(stock.name) : ''}.`;
   } else { dot = 'err'; text = `<b>Can't print yet:</b> ${esc(fit.why.join(' '))}`; }
   line.className = 'stock-line' + (fit.ok ? '' : ' bad');
+  if (Kit.state.stale) text += ' Not confirmed: the last read of the bridge failed.';
   line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button></span>`;
-  if (!fit.ok) $('#status').className = 'status hidden';
+  $('#nudgeNote').textContent = dotsPerMm(App.design.stock.dpi);
   const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = printing || !n || !fit.ok;
 }
 function refreshPreview() {
@@ -1609,14 +1635,14 @@ function addRow() {
 $('#addRow').addEventListener('click', addRow);
 
 // ---------- printing ----------
-let statusTimer = null;
 function showStatus(kind, html) {
   const s = $('#status');
   s.className = 'status ' + kind; s.innerHTML = html;
 }
-function clearStatusOnEdit() { const s = $('#status'); if (s.classList.contains('ok')) s.className = 'status hidden'; }
+// a result stays until the next print or edit
+function clearStatusOnEdit() { const s = $('#status'); if (!s.classList.contains('sending')) s.className = 'status hidden'; }
 $('#printBtn').addEventListener('click', async () => {
-  if (printing) return;
+  if (printing || !App.design) return;
   const jobs = rowJobs(); const n = jobs.reduce((a, j) => a + j.q, 0);
   if (!n) return;
   if (n > 50 && !confirm(`Print ${n} labels?`)) return;
@@ -1633,13 +1659,15 @@ $('#printBtn').addEventListener('click', async () => {
     const note = fit.checked ? '' : ' The stock could not be checked.';
     await beforePrint();                                           // the design is stored first; printing goes ahead if that fails
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
-    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined });
+    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined, fresh: true });   // the page has just refreshed
     const text = (res.text || '').trim();
     if (res.kind === 'sent') {
       const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
       showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> at ${t}. ${esc(text)}${note}</span>`);
+    } else if (res.kind === 'timeout') {
+      showStatus('err', `<span class="dot err"></span><span>${esc(text)}</span>`);
     } else if (res.kind === 'unreachable') {
-      showStatus('err', `<span class="dot err"></span><span>Couldn't reach the bridge. Check it is switched on. ${esc(/did not answer/.test(text) ? text : '')}</span>`);
+      showStatus('err', `<span class="dot err"></span><span>Couldn't reach the bridge. Check it is switched on.</span>`);
     } else {
       showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text || res.status)}</span>`);
     }

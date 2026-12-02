@@ -7,7 +7,8 @@
 (function (root) {
 const KIT_FETCH_MS = 8000;        /* ordinary request */
 const KIT_FORCE_MS = 20000;       /* forced ^HH re-read */
-const KIT_PRINT_MS = 120000;      /* print job, as the bridge's own limit */
+const KIT_PRINT_MS = 120000;      /* print job: the base of its limit, as the bridge's own */
+const KIT_PRINT_KB_MS = 1500;     /* added to a print job's limit for each KB of its body (serial speed) */
 const KIT_RECHECK_MS = 3000;      /* one re-ask when the bridge was still reading the printer */
 const KIT_STATUS_FRESH_MS = 5000; /* a printer state older than this does not stop a print */
 const STOCK_MATCH_MM = 2;         /* a preset matches a reading within this many mm */
@@ -108,6 +109,8 @@ function printBlock(status) {
   if (p.hs.pause) return 'The printer is paused. Press its pause button to resume, then try again.';
   return '';
 }
+
+const printLimitMs = (bytes) => KIT_PRINT_MS + Math.ceil(bytes / 1024) * KIT_PRINT_KB_MS;
 
 /* env: fetch, setTimeout, clearTimeout, and (browser only) document and window. Tests pass stubs. */
 function createKit(env) {
@@ -213,17 +216,19 @@ function createKit(env) {
     }
   }
 
+  function factsText(p) {
+    const dpi = Math.round((typeof p.true_dpmm === 'number' && p.true_dpmm > 0 ? p.true_dpmm : p.dpmm) * 25.4);
+    const len = lengthMm();
+    return dpi + ' dpi' + (len !== null ? ', label ' + len.toFixed(1) + ' mm long' : '');
+  }
+
   function drawFacts() {
     if (!facts) return;
     const p = st.printer;
     let t;
-    if (st.error) t = st.error;
+    if (st.error) t = st.error + (p && st.stale ? ' The last reading (' + factsText(p) + ') is not confirmed.' : '');
     else if (!p) t = 'Printer not read yet.';
-    else {
-      const dpi = Math.round((typeof p.true_dpmm === 'number' && p.true_dpmm > 0 ? p.true_dpmm : p.dpmm) * 25.4);
-      const len = lengthMm();
-      t = dpi + ' dpi' + (len !== null ? ', label ' + len.toFixed(1) + ' mm long' : '');
-    }
+    else t = factsText(p);
     facts.textContent = t;
   }
 
@@ -287,7 +292,7 @@ function createKit(env) {
     }).then(function (v) {
       const d = v[0];
       st.version = d.version; st.store = d.store; st.pages = d.pages || []; st.printer = d.printer || null;
-      st.home = d.home; st.refreshing = !!d.refreshing; st.status = v[1]; st.error = null;
+      st.home = d.home; st.refreshing = !!d.refreshing; st.status = v[1]; st.error = null; st.stale = false;
       if (st.refreshing && !again && !recheck) {
         recheck = env.setTimeout(function () {
           recheck = null;
@@ -297,6 +302,7 @@ function createKit(env) {
         }, KIT_RECHECK_MS);
       }
     }, function (e) {
+      st.stale = true;   /* the old reading stays, but it is no longer confirmed */
       st.error = e && e.name !== 'AbortError' && e.name !== 'TypeError' && e.name !== 'SyntaxError' && e.message
         ? e.message : netText(e);
     }).then(loadStocksOnce).then(function () {
@@ -414,14 +420,17 @@ function createKit(env) {
   /*
    * Resolves { ok, status, text, kind }; status 0 means nothing was sent or the bridge did not answer. kind is
    * 'sent' (2xx), 'refused' (the bridge answered with an error status), 'blocked' (not sent: a fresh printer state of
-   * head open, labels out or paused, unless o.force is set) or 'unreachable' (no answer, or the timeout).
+   * head open, labels out or paused, unless o.force is set), 'timeout' (the bridge did not answer in time: the job may
+   * still be printing) or 'unreachable' (no connection). The limit grows with the job: KIT_PRINT_MS plus KIT_PRINT_KB_MS
+   * per KB. o.fresh says the caller has just refreshed, so the kit does not ask again.
    */
   Kit.print = function (zpl, o) {
     o = o || {};
-    return Kit.refresh({}).then(function () {
+    return (o.fresh ? Promise.resolve() : Kit.refresh({})).then(function () {
       const why = o.force ? '' : printBlock(st.status);
       if (why) return { ok: false, status: 0, text: why, kind: 'blocked' };
-      return kfetch('/pstprnt', { method: 'POST', body: settingsZpl(o.settings, o.override) + zpl }, KIT_PRINT_MS).then(
+      const body = settingsZpl(o.settings, o.override) + zpl;
+      return kfetch('/pstprnt', { method: 'POST', body: body }, printLimitMs(body.length)).then(
         function (r) {
           if (r.ok && slug) {
             /* a failure to record the use must not turn a good print into an error */
@@ -433,7 +442,13 @@ function createKit(env) {
           }
           return { ok: r.ok, status: r.status, text: r.text, kind: r.ok ? 'sent' : 'refused' };
         },
-        function (e) { return { ok: false, status: 0, text: netText(e, true), kind: 'unreachable' }; });
+        function (e) {
+          if (e && e.name === 'AbortError') {
+            return { ok: false, status: 0, kind: 'timeout',
+              text: 'The bridge did not answer in time. The job may still be printing: check the printer before sending it again.' };
+          }
+          return { ok: false, status: 0, text: netText(e), kind: 'unreachable' };
+        });
     });
   };
 
@@ -471,7 +486,7 @@ function createKit(env) {
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock,
-    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS };
+    STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, printLimitMs };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   root.Kit = createKit({

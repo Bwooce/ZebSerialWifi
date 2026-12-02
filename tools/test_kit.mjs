@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock } = require('../firmware/main/pages/kit.js');
+const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
 
@@ -257,7 +257,49 @@ test('Kit.print: kind says why a print did not go', async () => {
   const abort = Object.assign(new Error('x'), { name: 'AbortError' });
   r = rig(base({ 'POST /pstprnt': () => Promise.reject(abort) }));
   await r.kit.init({ slug: 'cable' });
-  eq((await r.kit.print('^XA^XZ')).kind, 'unreachable');
+  const t = await r.kit.print('^XA^XZ');
+  eq(t.kind, 'timeout'); eq(t.status, 0); eq(t.ok, false);
+  eq(t.text, 'The bridge did not answer in time. The job may still be printing: check the printer before sending it again.');
+});
+
+test('Kit.print: the limit grows with the job, 120 s plus 1.5 s per KB', async () => {
+  eq(printLimitMs(0), 120000);
+  eq(printLimitMs(1024), 121500);
+  eq(printLimitMs(1025), 123000);       // a part KB counts as a whole one
+  eq(printLimitMs(100 * 1024), 270000);
+  const r = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+  await r.kit.init({ slug: 'cable' });
+  r.timers.length = 0;
+  await r.kit.print('x'.repeat(10 * 1024));
+  assert.ok(r.timers.some((t) => t.ms === 120000 + 10 * 1500));
+});
+
+test('Kit.print: fresh skips the kit\'s own refresh', async () => {
+  const r = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+  await r.kit.init({ slug: 'cable' });
+  const n = (k) => keys(r.calls).filter((x) => x === k).length;
+  eq(n('GET /api/labels'), 1);
+  await r.kit.print('^XA^XZ');
+  eq(n('GET /api/labels'), 2);            // one refresh for the print
+  await r.kit.print('^XA^XZ', { fresh: true });
+  eq(n('GET /api/labels'), 2);            // none
+  eq(n('POST /pstprnt'), 2);
+});
+
+test('a failed read keeps the old reading but marks it not confirmed', async () => {
+  let fail = false;
+  const r = rig(base({ 'GET /api/labels': () => fail ? Promise.reject(new TypeError('Failed to fetch')) : { status: 200, body: LABELS() } }));
+  await r.kit.init({ slug: 'cable' });
+  eq(r.kit.state.stale, false);
+  const had = r.kit.state.printer;
+  assert.ok(had);
+  fail = true;
+  await r.kit.refresh();
+  eq(r.kit.state.stale, true);
+  eq(r.kit.state.printer, had);
+  fail = false;
+  await r.kit.refresh();
+  eq(r.kit.state.stale, false);
 });
 
 test('store: get tells nothing stored (null) from could not read (rejects with a sentence)', async () => {
