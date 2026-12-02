@@ -1,14 +1,2380 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en-AU">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Designer</title>
+<style>
+/* ---------- Tokens ---------- */
+:root {
+  color-scheme: light dark;
+  --bg: #f2f2ef;            /* window background */
+  --surface: #ffffff;       /* cards, panels */
+  --surface-2: #f7f7f4;     /* panel section headers, table header, toolbar */
+  --field: #ffffff;         /* input background */
+  --ink: #1c2229;           /* primary text */
+  --ink-2: #4b5563;         /* secondary text */
+  --muted: #7b8390;         /* captions, disabled */
+  --line: #e2e2dd;          /* hairlines */
+  --line-strong: #c9cac4;   /* input borders, dividers with emphasis */
+  --accent: #223441;        /* brand slate (logo colour) */
+  --accent-ink: #ffffff;
+  --accent-soft: rgba(34, 52, 65, 0.08);
+  --sel: #2f6fdb;           /* canvas selection, handles, focus ring */
+  --sel-soft: rgba(47, 111, 219, 0.12);
+  --var: #6b4fbb;           /* variable-field tint */
+  --var-soft: rgba(107, 79, 187, 0.12);
+  --ok: #1f7a4d;
+  --warn: #9a6b12;
+  --err: #b42318;
+  --paper: #ffffff;         /* the label itself — always white */
+  --stage: #e4e4df;         /* editor canvas surround */
+  --shadow: 0 1px 2px rgba(0,0,0,.06), 0 4px 16px rgba(0,0,0,.06);
+  --radius: 8px;
+  --radius-sm: 6px;
+  --appbar-h: 44px;
+  --toolbar-h: 40px;
+  --statusbar-h: 26px;
+  --panel-left-w: 240px;
+  --panel-right-w: 300px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #131618; --surface: #1b1f23; --surface-2: #21262b; --field: #15191c;
+    --ink: #e6e8eb; --ink-2: #b4bac3; --muted: #838b96;
+    --line: #2b3137; --line-strong: #3a4149;
+    --accent: #9dbdd6; --accent-ink: #0f161b; --accent-soft: rgba(157,189,214,.14);
+    --sel: #5b9cf6; --sel-soft: rgba(91,156,246,.16);
+    --var: #a893ef; --var-soft: rgba(168,147,239,.16);
+    --ok: #5cc28f; --warn: #e0b04f; --err: #f07167;
+    --stage: #0e1113; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #131618; --surface: #1b1f23; --surface-2: #21262b; --field: #15191c;
+  --ink: #e6e8eb; --ink-2: #b4bac3; --muted: #838b96;
+  --line: #2b3137; --line-strong: #3a4149;
+  --accent: #9dbdd6; --accent-ink: #0f161b; --accent-soft: rgba(157,189,214,.14);
+  --sel: #5b9cf6; --sel-soft: rgba(91,156,246,.16);
+  --var: #a893ef; --var-soft: rgba(168,147,239,.16);
+  --ok: #5cc28f; --warn: #e0b04f; --err: #f07167;
+  --stage: #0e1113; --shadow: 0 1px 2px rgba(0,0,0,.4), 0 4px 16px rgba(0,0,0,.35);
+}
+
+/* ---------- Base ---------- */
+* { box-sizing: border-box; }
+html { height: 100%; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, Arial, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1, h2, h3, h4 { margin: 0; font-weight: 600; }
+.num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted); }
+.hidden { display: none !important; }
+svg.icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+kbd { font: 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--surface); }
+
+/* ---------- Controls ---------- */
+.btn {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+  border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); color: var(--ink);
+  white-space: nowrap;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn-primary { background: var(--accent); color: var(--accent-ink); border-color: transparent; font-weight: 600; }
+.btn-primary:hover { filter: brightness(1.08); background: var(--accent); }
+.btn-lg { height: 40px; padding: 0 16px; font-size: 15px; width: 100%; justify-content: center; }
+.btn-icon { width: 28px; padding: 0; justify-content: center; }
+.btn-ghost { border-color: transparent; background: transparent; }
+.btn-ghost:hover { background: var(--accent-soft); }
+.btn-quiet { border-style: dashed; background: transparent; color: var(--ink-2); }
+.btn-link { border: 0; background: none; color: var(--accent); padding: 0; height: auto; }
+
+input[type=text], input[type=number], input[type=search], select, textarea {
+  height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--field); color: var(--ink); width: 100%; min-width: 0;
+}
+input[type=number] { font-variant-numeric: tabular-nums; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+.field-row.c4 input { padding: 0 6px; }
+input:focus-visible, select:focus-visible, button:focus-visible, .seg button:focus-visible {
+  outline: 2px solid var(--sel); outline-offset: -1px;
+}
+select { -webkit-appearance: none; appearance: none; padding-right: 26px;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M3 4.5l3 3 3-3' fill='none' stroke='%237b8390' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat: no-repeat; background-position: right 8px center; }
+.field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.field > label { font-size: 11.5px; color: var(--muted); }
+.field-row { display: grid; gap: 8px; }
+.field-row.c2 { grid-template-columns: 1fr 1fr; }
+.field-row.c4 { grid-template-columns: repeat(4, 1fr); }
+.unit-input { position: relative; }
+.unit-input input { padding-right: 30px; }
+.unit-input span { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 11px; color: var(--muted); pointer-events: none; }
+.check { display: flex; align-items: center; gap: 8px; }
+.check input { margin: 0; accent-color: var(--accent); }
+
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); padding: 2px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--ink-2); height: 22px; padding: 0 9px; border-radius: 4px; display: inline-flex; align-items: center; gap: 5px; }
+.seg button[aria-pressed="true"], .seg button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
+.seg.stretch { display: flex; } .seg.stretch button { flex: 1; justify-content: center; }
+.seg.subtle button[aria-pressed="true"] { background: var(--accent-soft); color: var(--ink); }
+
+.switch { position: relative; width: 30px; height: 18px; border-radius: 9px; background: var(--line-strong); border: 0; flex: none; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left .12s; box-shadow: 0 1px 2px rgba(0,0,0,.25); }
+.switch[aria-checked="true"] { background: var(--accent); }
+.switch[aria-checked="true"]::after { left: 14px; }
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 10px; font-size: 11.5px; font-weight: 500; }
+.chip-var { background: var(--var-soft); color: var(--var); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }
+
+/* ---------- App bar ---------- */
+.appbar {
+  height: var(--appbar-h); display: flex; align-items: center; gap: 16px; padding: 0 14px;
+  background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 20;
+}
+.brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.brand h1 { font-size: 14px; letter-spacing: -.01em; white-space: nowrap; }
+.brand span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.mode-switch { margin: 0 auto; }
+.mode-switch button { padding: 0 14px; }
+.appbar-right { display: flex; align-items: center; gap: 8px; }
+.printer-chip { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid transparent; background: transparent; color: var(--ink-2); }
+.printer-chip:hover { border-color: var(--line-strong); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.dot.ok { background: var(--ok); } .dot.err { background: var(--err); }
+
+/* ---------- Print view ---------- */
+.view { display: none; }
+.view.active { display: block; }
+#view-print { max-width: 920px; margin: 0 auto; padding: 20px 16px 40px; }
+.print-layout { display: grid; grid-template-columns: minmax(0, 1fr) 352px; gap: 16px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.card-head h2 { font-size: 13px; }
+
+.design-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; margin-bottom: 14px; }
+.design-picker select { height: 32px; font-weight: 500; }
+.design-meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+table.rows { width: 100%; border-collapse: collapse; }
+table.rows th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; padding: 0 6px 6px; }
+table.rows th .fmt { text-transform: none; letter-spacing: 0; font-weight: 500; }
+table.rows td { padding: 3px 4px; }
+table.rows td:first-child { padding-left: 0; }
+table.rows td.qty { width: 84px; }
+table.rows td.rm { width: 32px; text-align: center; padding-right: 0; }
+table.rows input { height: 32px; font-size: 15px; }
+table.rows tr.active input.value { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+table.rows tr.active td:first-child { position: relative; }
+table.rows tr.active td:first-child::before { content: ""; position: absolute; left: -10px; top: 50%; width: 4px; height: 18px; margin-top: -9px; border-radius: 2px; background: var(--accent); }
+.value-wrap { position: relative; }
+.value-wrap .prefix { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 15px; pointer-events: none; }
+.value-wrap input { padding-left: 22px; }
+.rows-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; gap: 10px; flex-wrap: wrap; }
+.rows-foot .hint { font-size: 12px; color: var(--muted); }
+.rm-btn { border: 0; background: none; color: var(--muted); width: 28px; height: 28px; border-radius: var(--radius-sm); display: inline-flex; align-items: center; justify-content: center; }
+.rm-btn:hover { color: var(--err); background: var(--accent-soft); }
+
+.preview-card { position: sticky; top: calc(var(--appbar-h) + 16px); }
+.preview-frame { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 0 6px; }
+.label-preview { image-rendering: pixelated; image-rendering: crisp-edges; background: var(--paper); border: 1px solid var(--line-strong); border-radius: 3px; box-shadow: var(--shadow); display: block; }
+#view-print .label-preview { width: 288px; height: 324px; }  /* 192×216 dots at 1.5× (3 device px per dot on Retina) */
+.preview-cap { font-size: 12px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+.summary { display: flex; justify-content: space-between; align-items: baseline; margin: 12px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); }
+.summary strong { font-size: 15px; }
+.status { margin-top: 10px; font-size: 12.5px; line-height: 1.4; display: flex; gap: 8px; align-items: flex-start; min-height: 1.4em; }
+.status .dot { margin-top: 5px; }
+.status.ok { color: var(--ink-2); } .status.ok .lead { color: var(--ok); font-weight: 600; }
+.status.err { color: var(--err); } .status.sending { color: var(--ink-2); }
+.spinner { width: 12px; height: 12px; border: 2px solid var(--line-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; flex: none; margin-top: 3px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+details.settings { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.settings summary { cursor: pointer; color: var(--ink-2); font-weight: 500; list-style: none; display: flex; align-items: center; gap: 6px; }
+details.settings summary::-webkit-details-marker { display: none; }
+details.settings summary svg { transition: transform .12s; color: var(--muted); }
+details.settings[open] summary svg { transform: rotate(90deg); }
+.settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 10px; margin-top: 12px; }
+.settings-grid .full { grid-column: 1 / -1; }
+.settings-note { font-size: 12px; color: var(--muted); line-height: 1.45; }
+
+@media (max-width: 720px) {
+  .print-layout { grid-template-columns: 1fr; }
+  .preview-card { position: static; }
+  #view-print .label-preview { width: 192px; height: 216px; }
+  .brand span { display: none; }
+  .appbar { gap: 10px; padding: 0 10px; }
+  .mode-switch button { padding: 0 10px; }
+  .printer-chip .addr { display: none; }
+  table.rows td.qty { width: 72px; }
+}
+
+/* ---------- Editor view ---------- */
+#view-editor.active { display: grid; }
+#view-editor {
+  height: calc(100vh - var(--appbar-h));
+  grid-template-rows: var(--toolbar-h) minmax(0, 1fr) var(--statusbar-h);
+  grid-template-columns: var(--panel-left-w) minmax(0, 1fr) var(--panel-right-w);
+  grid-template-areas: "toolbar toolbar toolbar" "left stage right" "status status status";
+  background: var(--stage);
+}
+.editor-narrow { display: none; }
+@media (max-width: 1023px) {
+  #view-editor.active { display: flex; align-items: center; justify-content: center; padding: 24px; }
+  #view-editor > *:not(.editor-narrow) { display: none !important; }
+  .editor-narrow { display: block; text-align: center; max-width: 320px; color: var(--ink-2); }
+  .editor-narrow h2 { margin-bottom: 6px; font-size: 15px; }
+}
+
+.toolbar { grid-area: toolbar; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--surface); border-bottom: 1px solid var(--line); }
+.toolbar .sep { width: 1px; height: 20px; background: var(--line-strong); margin: 0 6px; }
+.toolbar .grow { flex: 1; }
+.tool { width: 30px; height: 28px; border: 0; background: transparent; border-radius: var(--radius-sm); color: var(--ink-2); display: inline-flex; align-items: center; justify-content: center; position: relative; }
+.tool:hover { background: var(--accent-soft); color: var(--ink); }
+.tool[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
+.tool:disabled { opacity: .4; cursor: default; }
+.design-menu { position: relative; }
+.design-menu > .btn { font-weight: 600; gap: 8px; }
+.design-menu .unsaved { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.menu { position: absolute; top: 32px; left: 0; min-width: 260px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px; z-index: 30; }
+.menu button { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 4px; }
+.menu button:hover { background: var(--accent-soft); }
+.menu button .kbd { margin-left: auto; color: var(--muted); font-size: 11px; }
+.menu .menu-sep { height: 1px; background: var(--line); margin: 4px 0; }
+.menu .menu-head { font-size: 11px; color: var(--muted); padding: 6px 8px 2px; text-transform: uppercase; letter-spacing: .05em; }
+.zoom { display: inline-flex; align-items: center; gap: 2px; }
+.zoom .val { min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+
+/* Panels */
+.panel { background: var(--surface); display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+.panel-left { grid-area: left; border-right: 1px solid var(--line); }
+.panel-right { grid-area: right; border-left: 1px solid var(--line); }
+.panel-section { border-bottom: 1px solid var(--line); padding: 9px 12px 11px; }
+.panel-section > h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; }
+.panel-section .stack { display: flex; flex-direction: column; gap: 8px; }
+.panel-tabs { display: flex; border-bottom: 1px solid var(--line); background: var(--surface-2); }
+.panel-tabs button { flex: 1; border: 0; background: none; height: 32px; color: var(--muted); font-weight: 500; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.panel-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+.tabpanel { display: none; } .tabpanel.active { display: block; }
+
+/* Layers */
+.layers { list-style: none; margin: 0; padding: 4px 0; }
+.layer { display: grid; grid-template-columns: 14px 18px minmax(0, 1fr) 22px 22px; align-items: center; gap: 6px; padding: 5px 8px 5px 10px; cursor: default; }
+.layer:hover { background: var(--surface-2); }
+.layer[aria-selected="true"] { background: var(--sel-soft); }
+.layer .grip { color: var(--line-strong); cursor: grab; }
+.layer .grip svg { width: 10px; height: 14px; }
+.layer .name { display: flex; flex-direction: column; min-width: 0; }
+.layer .name b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.layer .name small { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.layer .name b .chip { height: 16px; padding: 0 5px; font-size: 10.5px; margin-left: 4px; vertical-align: 1px; }
+.layer .tgl { width: 22px; height: 22px; border: 0; background: none; color: var(--muted); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; }
+.layer .tgl:hover { background: var(--accent-soft); color: var(--ink); }
+.layer .tgl[aria-pressed="false"] { opacity: .3; }
+.layer .tgl[aria-pressed="false"]:hover { opacity: 1; }
+.layer .type { color: var(--ink-2); }
+.layer[aria-selected="true"] .type { color: var(--sel); }
+.layer-actions { display: flex; gap: 4px; padding: 6px 8px; border-top: 1px solid var(--line); margin-top: auto; }
+
+/* Stage */
+.stage { grid-area: stage; overflow: auto; display: grid; place-items: center; padding: 24px; }
+.stage-inner { display: grid; grid-template-columns: 20px auto; grid-template-rows: 20px auto; gap: 0; }
+.ruler { background: var(--surface); color: var(--muted); font-size: 9.5px; position: relative; overflow: hidden; user-select: none; font-variant-numeric: tabular-nums; }
+.ruler-x { grid-column: 2; grid-row: 1; border-bottom: 1px solid var(--line-strong); }
+.ruler-y { grid-column: 1; grid-row: 2; border-right: 1px solid var(--line-strong); }
+.ruler-corner { grid-column: 1; grid-row: 1; background: var(--surface); border-right: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); display: grid; place-items: center; color: var(--muted); font-size: 9px; }
+.ruler .t { position: absolute; background: var(--line-strong); }
+.ruler-x .t { bottom: 0; width: 1px; height: 4px; } .ruler-x .t.major { height: 8px; }
+.ruler-y .t { right: 0; height: 1px; width: 4px; } .ruler-y .t.major { width: 8px; }
+.ruler .l { position: absolute; }
+.ruler-x .l { top: 2px; transform: translateX(3px); }
+.ruler-y .l { left: 3px; transform: translateY(2px); }
+.ruler .cursor { position: absolute; background: var(--sel); }
+.ruler-x .cursor { top: 0; bottom: 0; width: 1px; } .ruler-y .cursor { left: 0; right: 0; height: 1px; }
+
+.label-canvas { grid-column: 2; grid-row: 2; position: relative; background: var(--paper); box-shadow: var(--shadow); overflow: visible; }
+.label-canvas img { display: block; image-rendering: pixelated; image-rendering: crisp-edges; width: 100%; height: 100%; }
+.grid-overlay { position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(to right, rgba(47,111,219,.10) 1px, transparent 1px), linear-gradient(to bottom, rgba(47,111,219,.10) 1px, transparent 1px);
+  background-size: 24px 24px; }
+.grid-overlay.mm5 { background-image: linear-gradient(to right, rgba(47,111,219,.10) 1px, transparent 1px), linear-gradient(to bottom, rgba(47,111,219,.10) 1px, transparent 1px),
+  linear-gradient(to right, rgba(47,111,219,.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(47,111,219,.22) 1px, transparent 1px);
+  background-size: 24px 24px, 24px 24px, 120px 120px, 120px 120px; }
+.feed-arrow { position: absolute; left: 50%; bottom: -22px; transform: translateX(-50%); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+
+.selection { position: absolute; border: 1px solid var(--sel); pointer-events: none; }
+.selection .h { position: absolute; width: 8px; height: 8px; background: var(--surface); border: 1.5px solid var(--sel); border-radius: 1px; margin: -4.5px 0 0 -4.5px; }
+.selection .h.nw { left: 0; top: 0; } .selection .h.n { left: 50%; top: 0; } .selection .h.ne { left: 100%; top: 0; }
+.selection .h.w { left: 0; top: 50%; } .selection .h.e { left: 100%; top: 50%; }
+.selection .h.sw { left: 0; top: 100%; } .selection .h.s { left: 50%; top: 100%; } .selection .h.se { left: 100%; top: 100%; }
+.selection .tag { position: absolute; left: -1px; top: -22px; height: 18px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; background: var(--sel); color: #fff; font-size: 10.5px; font-weight: 600; border-radius: 3px; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.selection .dim { position: absolute; left: 50%; bottom: -20px; transform: translateX(-50%); font-size: 10.5px; color: var(--sel); background: var(--surface); padding: 1px 5px; border-radius: 3px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.hover-outline { position: absolute; border: 1px dashed var(--sel); opacity: .5; pointer-events: none; }
+
+/* Properties */
+.prop-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.prop-head .type-icon { width: 26px; height: 26px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; flex: none; }
+.prop-head input { font-weight: 600; border-color: transparent; background: transparent; padding-left: 4px; }
+.prop-head input:hover { border-color: var(--line-strong); }
+.prop-head .kind { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.rot-seg button { min-width: 0; padding: 0 6px; }
+.align-row { display: flex; gap: 2px; }
+.align-row .tool { width: 26px; height: 26px; }
+.sample-preview { font: 15px/1 Arial, Helvetica, sans-serif; padding: 8px 10px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); color: var(--ink); background: var(--surface-2); display: flex; justify-content: space-between; align-items: center; }
+.sample-preview small { font: 11px -apple-system, BlinkMacSystemFont, sans-serif; color: var(--muted); }
+.range-row { display: grid; grid-template-columns: 1fr 64px; gap: 8px; align-items: center; }
+.range-row .unit-input input { padding-right: 22px; }
+.range-row input[type=range] { width: 100%; accent-color: var(--accent); margin: 0; }
+.empty-state { padding: 28px 16px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.empty-state kbd { margin: 0 1px; }
+.prop-footer { margin-top: auto; padding: 10px 12px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); }
+
+/* Status bar */
+.statusbar { grid-area: status; display: flex; align-items: center; gap: 16px; padding: 0 12px; background: var(--surface); border-top: 1px solid var(--line); font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.statusbar .grow { flex: 1; }
+.statusbar b { color: var(--ink-2); font-weight: 500; }
+
+/* ---------- Additions for the working app ---------- */
+#view-print .label-preview { width: auto; height: auto; }
+.label-canvas { overflow: visible; }
+.label-canvas #bitmapCanvas { position: absolute; left: 0; top: 0; display: block; image-rendering: pixelated; image-rendering: crisp-edges; }
+.label-canvas .grid-overlay { z-index: 1; }
+.edit-host { position: absolute; z-index: 2; }
+#editCanvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
+.label-canvas.tool-place #editCanvas { cursor: crosshair !important; }
+/* The bridge's navigation sits above the app bar; the editor takes the rest of the window. */
+body { min-height: 100%; display: flex; flex-direction: column; }
+body > * { flex: none; }
+#view-editor.active { flex: 1 1 0; min-height: 0; height: auto; }
+#view-print.active { width: 100%; }
+table.rows td.valcell { min-width: 90px; }
+table.rows .value-wrap.no-prefix input { padding-left: 8px; }
+table.rows .value-wrap .suffix { position: absolute; right: 9px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 15px; pointer-events: none; }
+.layer.dragging { opacity: .4; }
+.layer.drop-before { box-shadow: inset 0 2px 0 var(--sel); }
+.layer.drop-after { box-shadow: inset 0 -2px 0 var(--sel); }
+.layer.outside .name small { color: var(--err); }
+.layer.hidden-el .name { opacity: .45; }
+.layers-empty { padding: 10px 12px; color: var(--muted); font-size: 12px; }
+.menu button .check-slot { width: 12px; display: inline-flex; }
+.menu button.danger { color: var(--err); }
+.prop-note { font-size: 11px; color: var(--muted); margin-top: -4px; }
+.thumb { width: 72px; height: 36px; object-fit: contain; background: #fff; border: 1px solid var(--line-strong); border-radius: 4px; padding: 2px; image-rendering: pixelated; }
+textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: vertical; line-height: 1.35; }
+.print-empty { padding: 10px 0; color: var(--muted); font-size: 12.5px; }
+.status .conn-inline { font-size: inherit; }
+
+.stock-line { font-size: 12.5px; line-height: 1.4; color: var(--ink-2); margin: 0 0 10px; display: flex; gap: 8px; align-items: flex-start; }
+.stock-line .dot { margin-top: 5px; }
+.stock-line.bad { color: var(--err); }
+.stock-line .btn-link { font-size: inherit; }
+
+</style>
 </head>
 <body>
-<h1>Designer</h1>
-<p>The Designer arrives in a later version.</p>
-<p><a href="/status">Status</a> | <a href="/printer">Printer</a> | <a href="/bridge">Bridge</a></p>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-select" viewBox="0 0 24 24"><path d="M5 3l14 9-6 1.5L16 20l-3 1-3-6.5L5 18z"/></symbol>
+    <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 5h14M12 5v15M9 20h6"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20 16l-4.5-4.5L8 19"/></symbol>
+    <symbol id="i-line" viewBox="0 0 24 24"><path d="M4 20L20 4"/></symbol>
+    <symbol id="i-box" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="1"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14l-4-4 4-4"/><path d="M5 10h9a5 5 0 0 1 0 10h-3"/></symbol>
+    <symbol id="i-redo" viewBox="0 0 24 24"><path d="M15 14l4-4-4-4"/><path d="M19 10h-9a5 5 0 0 0 0 10h3"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 24 24"><path d="M4 9h16M4 15h16M9 4v16M15 4v16"/></symbol>
+    <symbol id="i-snap" viewBox="0 0 24 24"><path d="M6 4v7a6 6 0 0 0 12 0V4"/><path d="M4 4h4M16 4h4"/></symbol>
+    <symbol id="i-bit" viewBox="0 0 24 24"><path d="M4 4h8v8H4zM12 12h8v8h-8z" fill="currentColor" stroke="none"/><path d="M4 4h16v16H4z"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-chevd" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-grip" viewBox="0 0 10 14"><circle cx="3" cy="3" r="1.2" fill="currentColor" stroke="none"/><circle cx="7" cy="3" r="1.2" fill="currentColor" stroke="none"/><circle cx="3" cy="7" r="1.2" fill="currentColor" stroke="none"/><circle cx="7" cy="7" r="1.2" fill="currentColor" stroke="none"/><circle cx="3" cy="11" r="1.2" fill="currentColor" stroke="none"/><circle cx="7" cy="11" r="1.2" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-al" viewBox="0 0 24 24"><path d="M4 4v16M8 8h10M8 16h6"/></symbol>
+    <symbol id="i-ac" viewBox="0 0 24 24"><path d="M12 4v16M6 8h12M8 16h8"/></symbol>
+    <symbol id="i-ar" viewBox="0 0 24 24"><path d="M20 4v16M6 8h10M10 16h6"/></symbol>
+    <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><rect x="9" y="9" width="6" height="6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+    <symbol id="i-front" viewBox="0 0 24 24"><rect x="8" y="4" width="12" height="12"/><path d="M4 8v12h12"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><rect x="4" y="8" width="12" height="12"/><path d="M8 4h12v12"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4l11-11-4-4L4 16z"/><path d="M13 7l4 4"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M3 7h6l2 2h10v10H3z"/></symbol>
+  </defs>
+</svg>
+<!-- ============ App bar ============ -->
+<header class="appbar">
+  <nav class="seg mode-switch" role="tablist" aria-label="Mode" id="modeSwitch">
+    <button role="tab" aria-selected="true" data-view="print">Print</button>
+    <button role="tab" aria-selected="false" data-view="editor">Editor</button>
+  </nav>
+  <div class="appbar-right">
+    <button class="printer-chip" id="printerChip" title="Printer settings">
+      <span class="dot" id="printerDot"></span><span class="addr" id="printerChipAddr">Printer</span>
+      <svg class="icon" style="width:14px;height:14px"><use href="#i-gear"/></svg>
+    </button>
+  </div>
+</header>
+
+<!-- ============ PRINT VIEW ============ -->
+<main id="view-print" class="view active">
+  <div class="print-layout">
+    <section class="card" id="jobs">
+      <div class="design-picker">
+        <div class="field">
+          <label for="designSelect">Design</label>
+          <select id="designSelect"></select>
+        </div>
+        <button class="btn" id="editDesign" title="Open this design in the editor"><svg class="icon"><use href="#i-edit"/></svg>Edit</button>
+      </div>
+      <table class="rows" id="rowsTable">
+        <thead><tr id="rowsHead"></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="rows-foot">
+        <button class="btn btn-quiet" id="addRow"><svg class="icon"><use href="#i-plus"/></svg>Add row</button>
+        <span class="hint"><kbd>⏎</kbd> next field · <kbd>⏎</kbd> on the last row adds one</span>
+      </div>
+    </section>
+
+    <aside class="card preview-card" id="previewCard">
+      <div class="preview-frame">
+        <canvas class="label-preview" id="previewCanvas" width="192" height="216" aria-label="Preview of the selected row"></canvas>
+        <div class="preview-cap" id="previewCap"></div>
+      </div>
+      <div class="summary"><span class="muted" id="sumRows"></span><strong class="num" id="sumLabels"></strong></div>
+      <div class="stock-line" id="stockLine"></div>
+      <button class="btn btn-primary btn-lg" id="printBtn">Print</button>
+      <div class="status hidden" id="status"></div>
+
+      <details class="settings" id="printerSettings">
+        <summary><svg class="icon" style="width:12px;height:12px"><use href="#i-chev"/></svg>Printer</summary>
+        <div class="settings-grid">
+          <div class="field full"><label for="printerAddr">Address</label><input type="text" id="printerAddr" data-setting="ip" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+          <div class="field full"><label for="loadedStock">Stock loaded in the printer</label><select id="loadedStock" data-setting="loaded" class="stock-select"></select></div>
+          <div class="field full"><label for="printerDpi">Printer resolution</label><select id="printerDpi" data-setting="dpi"><option value="203">203 dpi (8 dots/mm)</option><option value="300">300 dpi (12 dots/mm)</option></select></div>
+          <div class="field"><label for="nudgeX">Nudge across</label><div class="unit-input"><input type="number" id="nudgeX" data-setting="ox" step="1"><span>dots</span></div></div>
+          <div class="field"><label for="nudgeY">Nudge along</label><div class="unit-input"><input type="number" id="nudgeY" data-setting="oy" step="1"><span>dots</span></div></div>
+          <div class="full settings-note">8 dots = 1 mm. Positive moves the print right / further down the tag.</div>
+          <div class="full" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="btn test-conn">Test connection</button>
+            <span class="muted conn-result" style="font-size:11.5px"></span>
+            <a href="#" class="open-printer-page" style="font-size:12px;margin-left:auto">Printer web page ↗</a>
+          </div>
+        </div>
+      </details>
+    </aside>
+  </div>
+</main>
+
+<!-- ============ EDITOR VIEW ============ -->
+<main id="view-editor" class="view" aria-label="Design editor">
+  <div class="editor-narrow">
+    <h2>The editor needs a wider window</h2>
+    Open this page on a screen at least 1024 px wide to edit designs. Printing works here.
+  </div>
+
+  <div class="toolbar" id="toolbar">
+    <div class="design-menu" id="designMenu">
+      <button class="btn btn-ghost" id="designMenuBtn" aria-haspopup="menu" aria-expanded="false">
+        <span id="designMenuName">Design</span><span class="unsaved hidden" id="unsavedDot" title="Changes not yet saved to a file"></span>
+        <svg class="icon" style="width:12px;height:12px"><use href="#i-chevd"/></svg>
+      </button>
+      <div class="menu hidden" role="menu" id="designMenuList"></div>
+    </div>
+    <div class="sep"></div>
+    <button class="tool" id="undoBtn" title="Undo (⌘Z)"><svg class="icon"><use href="#i-undo"/></svg></button>
+    <button class="tool" id="redoBtn" title="Redo (⇧⌘Z)"><svg class="icon"><use href="#i-redo"/></svg></button>
+    <div class="sep"></div>
+    <div class="tools" id="tools" role="radiogroup" aria-label="Add element">
+      <button class="tool" aria-pressed="true" data-tool="select" title="Select (V)"><svg class="icon"><use href="#i-select"/></svg></button>
+      <button class="tool" aria-pressed="false" data-tool="text" title="Text (T) — click on the label to place"><svg class="icon"><use href="#i-text"/></svg></button>
+      <button class="tool" aria-pressed="false" data-tool="image" title="Image (I) — choose a file"><svg class="icon"><use href="#i-image"/></svg></button>
+      <button class="tool" aria-pressed="false" data-tool="line" title="Line (L) — click on the label to place"><svg class="icon"><use href="#i-line"/></svg></button>
+      <button class="tool" aria-pressed="false" data-tool="box" title="Box (B) — click on the label to place"><svg class="icon"><use href="#i-box"/></svg></button>
+    </div>
+    <div class="grow"></div>
+    <button class="tool" aria-pressed="true" id="toggleGrid" title="Grid, 1 mm (G)"><svg class="icon"><use href="#i-grid"/></svg></button>
+    <button class="tool" aria-pressed="true" id="toggleSnap" title="Snap to mm grid, edges and other elements (S)"><svg class="icon"><use href="#i-snap"/></svg></button>
+    <button class="tool" aria-pressed="true" id="toggle1bit" title="1-bit preview as the printer will render it (P)"><svg class="icon"><use href="#i-bit"/></svg></button>
+    <div class="sep"></div>
+    <div class="zoom" id="zoom">
+      <button class="tool" id="zoomOut" title="Zoom out (⌘−)"><svg class="icon"><use href="#i-minus"/></svg></button>
+      <span class="val" id="zoomVal">300 %</span>
+      <button class="tool" id="zoomIn" title="Zoom in (⌘+)"><svg class="icon"><use href="#i-plus"/></svg></button>
+    </div>
+    <div class="sep"></div>
+    <button class="btn" id="saveBtn" title="Save design as a .json file (⌘S)"><svg class="icon"><use href="#i-save"/></svg>Save</button>
+    <button class="btn btn-primary" id="usePrintBtn" title="Switch to Print with this design">Print…</button>
+  </div>
+
+  <aside class="panel panel-left" id="panelLeft">
+    <div class="panel-section" style="padding-bottom:6px;border-bottom:0">
+      <h3>Layers <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">front → back</span></h3>
+    </div>
+    <ul class="layers" id="layers" role="listbox" aria-label="Layers"></ul>
+    <div class="layer-actions">
+      <button class="tool" id="layerFwd" title="Bring forward (⌘])"><svg class="icon"><use href="#i-front"/></svg></button>
+      <button class="tool" id="layerBack" title="Send backward (⌘[)"><svg class="icon"><use href="#i-back"/></svg></button>
+      <span style="flex:1"></span>
+      <button class="tool" id="layerDup" title="Duplicate (⌘D)"><svg class="icon"><use href="#i-plus"/></svg></button>
+      <button class="tool" id="layerDel" title="Delete (⌫)"><svg class="icon"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="panel-section" style="border-top:1px solid var(--line);border-bottom:0">
+      <h3>Variables</h3>
+      <div class="stack" style="gap:6px" id="varList"></div>
+    </div>
+  </aside>
+
+  <div class="stage" id="stage">
+    <div class="stage-inner">
+      <div class="ruler-corner">mm</div>
+      <div class="ruler ruler-x" id="rulerX"><span class="cursor hidden"></span></div>
+      <div class="ruler ruler-y" id="rulerY"><span class="cursor hidden"></span></div>
+      <div class="label-canvas" id="labelCanvas">
+        <canvas id="bitmapCanvas"></canvas>
+        <div class="grid-overlay mm5" id="gridOverlay"></div>
+        <div class="edit-host" id="editHost"><canvas id="editCanvas"></canvas></div>
+        <div class="feed-arrow">feeds out ↓</div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="panel panel-right" id="panelRight">
+    <div class="panel-tabs" role="tablist">
+      <button role="tab" aria-selected="true" data-tab="element">Element</button>
+      <button role="tab" aria-selected="false" data-tab="label">Label</button>
+      <button role="tab" aria-selected="false" data-tab="printer">Printer</button>
+    </div>
+    <div class="tabpanel active" id="tab-element"></div>
+
+    <div class="tabpanel" id="tab-label">
+      <div class="panel-section">
+        <h3>Label stock</h3>
+        <div class="stack">
+          <div class="field"><label for="stockPreset">Preset</label><select id="stockPreset"></select></div>
+          <div class="field-row c2">
+            <div class="field"><label for="labelW">Printable width</label><div class="unit-input"><input type="number" id="labelW" step="0.5" min="5"><span>mm</span></div></div>
+            <div class="field"><label for="labelL">Printable length</label><div class="unit-input"><input type="number" id="labelL" step="0.5" min="5"><span>mm</span></div></div>
+          </div>
+          <div class="muted num" style="font-size:11px;margin-top:-4px" id="labelDots"></div>
+          <div class="field-row c2" id="presetExtra">
+            <div class="field"><label for="stockPitch" title="Gap to gap, including any tail the printer feeds but can't print on">Tag pitch incl. tail</label><div class="unit-input"><input type="number" id="stockPitch" step="0.1" min="0"><span>mm</span></div></div>
+            <div class="field"><label for="stockOffset" title="Distance from the top of the tag to where the printable area starts">Printable starts at</label><div class="unit-input"><input type="number" id="stockOffset" step="0.125" min="-2"><span>mm</span></div></div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn" id="presetSaveNew">Save as new preset…</button>
+            <button class="btn" id="presetDelete">Delete preset</button>
+          </div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45" id="presetNote"></div>
+          <div class="field-row c2">
+            <div class="field"><label for="dpi">Resolution</label><select id="dpi"><option value="203">203 dpi</option><option value="300">300 dpi</option></select></div>
+            <div class="field"><label for="feed">Feed direction</label><select id="feed"><option value="normal">As shown</option><option value="rot180">Rotated 180°</option></select></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel-section">
+        <h3>Design</h3>
+        <div class="stack">
+          <div class="field"><label for="designName">Design name</label><input type="text" id="designName"></div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">Save writes <span class="num" id="designFileName"></span> to your Downloads. Designs are also kept in this browser as you edit; the file is the copy you can move or back up.</div>
+        </div>
+      </div>
+      <div class="prop-footer">Changing the size keeps elements where they are; anything past the new edge is outlined in red until moved.</div>
+    </div>
+
+    <div class="tabpanel" id="tab-printer">
+      <div class="panel-section">
+        <h3>Printer</h3>
+        <div class="stack">
+          <div class="field"><label for="printerAddr2">Address</label><input type="text" id="printerAddr2" data-setting="ip" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+          <div class="field"><label for="loadedStock2">Stock loaded in the printer</label><select id="loadedStock2" data-setting="loaded" class="stock-select"></select></div>
+          <div class="field"><label for="printerDpi2">Printer resolution</label><select id="printerDpi2" data-setting="dpi"><option value="203">203 dpi (8 dots/mm)</option><option value="300">300 dpi (12 dots/mm)</option></select></div>
+          <div class="field-row c2">
+            <div class="field"><label for="nudgeX2">Nudge across</label><div class="unit-input"><input type="number" id="nudgeX2" data-setting="ox" step="1"><span>dots</span></div></div>
+            <div class="field"><label for="nudgeY2">Nudge along</label><div class="unit-input"><input type="number" id="nudgeY2" data-setting="oy" step="1"><span>dots</span></div></div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center"><button class="btn test-conn">Test connection</button><span class="muted conn-result" style="font-size:11.5px"></span></div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">Nudge and darkness belong to the printer, not the design. Darkness is set on the <a href="#" class="open-printer-page">printer web page</a>.</div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <footer class="statusbar" id="statusbar">
+    <span id="cursorStatus">Cursor —</span>
+    <span id="selStatus">No selection</span>
+    <span class="grow"></span>
+    <span id="snapStatus">Snap <b>on</b> · arrows 1 dot · ⇧ 1 mm</span>
+    <span>Zoom <b id="zoomStatus">300 %</b></span>
+    <span id="sizeStatus"></span>
+  </footer>
+</main>
+
+<input type="file" id="openFile" accept=".json,application/json" class="hidden">
+<input type="file" id="imageFile" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp" class="hidden">
 <script src="/labels/kit.js?v=@KIT_V@"></script>
+
+<script>
+'use strict';
+/* ================= Core: model, storage, rendering, ZPL, printing ================= */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => 'e' + Math.random().toString(36).slice(2, 10);
+const clone = o => JSON.parse(JSON.stringify(o));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---------- storage (every access guarded; the page must work without it) ----------
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+  del(k) { try { localStorage.removeItem(k); } catch {} }
+};
+
+// ---------- units ----------
+const dotsPerMm = dpi => (dpi === 300 ? 12 : 8);              // Zebra heads: 203 dpi = 8 dots/mm, 300 dpi = 12
+const labelDots = d => ({ W: Math.round(d.stock.wMm * dotsPerMm(d.stock.dpi)), H: Math.round(d.stock.lMm * dotsPerMm(d.stock.dpi)) });
+const ptToDots = (pt, dpi) => pt * dpi / 72;
+const fmtMm = (dots, dpi) => (dots / dotsPerMm(dpi)).toFixed(2);
+
+// ---------- starter design ----------
+// A fresh bridge opens one text element on the label the printer reports, or on STARTER_W_MM x STARTER_L_MM at
+// 203 dpi when there is no reading. The size from a reading is in the design's nominal dots per mm (8 or 12), so
+// labelDots() gives back the printer's own width and length in dots.
+const STARTER_W_MM = 50;
+const STARTER_L_MM = 25;
+function starterDesign(printer) {
+  const p = printer || {};
+  const known = (p.dpmm === 8 || p.dpmm === 12) && p.width_dots > 0 && p.length_dots > 0;
+  const dpi = known && p.dpmm === 12 ? 300 : 203;
+  const stock = known ? { wMm: p.width_dots / p.dpmm, lMm: p.length_dots / p.dpmm, dpi, feed: 'normal' }
+                      : { wMm: STARTER_W_MM, lMm: STARTER_L_MM, dpi, feed: 'normal' };
+  const d = { id: 'd-starter', name: 'Starter', stock, elements: [] };
+  const { W, H } = labelDots(d), g = dotsPerMm(dpi), m = Math.min(2 * g, Math.floor(W / 8));
+  const sizePt = 14, h = Math.max(1, Math.min(H, Math.round(ptToDots(sizePt, dpi) * 1.4)));
+  d.elements.push({ id: 'el-text', type: 'text', name: 'Text', text: 'Label text', sizePt, align: 'center', shrink: true,
+                    x: m, y: Math.round((H - h) / 2), w: Math.max(1, W - 2 * m), h });
+  return normaliseDesign(d);
+}
+
+// ---------- design store ----------
+// lp.designs = { id: { json, name, lastUsed, fileSaved } }
+const Designs = {
+  all() { return store.get('lp.designs', {}); },
+  list() { return Object.entries(this.all()).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.lastUsed - a.lastUsed); },
+  load(id) { const r = this.all()[id]; if (!r) return null; try { return normaliseDesign(JSON.parse(r.json)); } catch { return null; } },
+  save(d, { touch = true, fileSaved } = {}) {
+    const all = this.all(); const prev = all[d.id] || {};
+    all[d.id] = { json: JSON.stringify(d), name: d.name, lastUsed: touch ? Date.now() : (prev.lastUsed || Date.now()),
+                  fileSaved: fileSaved === undefined ? !!prev.fileSaved && prev.json === JSON.stringify(d) : fileSaved };
+    // cap the list: keep the 12 most recently used
+    const ids = Object.keys(all).sort((a, b) => all[b].lastUsed - all[a].lastUsed);
+    ids.slice(12).forEach(k => delete all[k]);
+    store.set('lp.designs', all);
+  },
+  isFileSaved(id) { const r = this.all()[id]; return !!(r && r.fileSaved); },
+  remove(id) { const all = this.all(); delete all[id]; store.set('lp.designs', all); }
+};
+
+// ---------- label stock presets ----------
+// The printer can't be queried from a web page (no CORS), so "what's loaded" is a preset the user picks.
+const Stocks = {
+  // wMm × lMm is the PRINTABLE area (what designs are drawn on). pitchMm is gap-to-gap including any tail the
+  // printer feeds but can't print on; offsetMm is where the printable area starts, measured from the top of the tag.
+  seed: [{ id: 's-starter', name: `${STARTER_W_MM} × ${STARTER_L_MM} mm`, wMm: STARTER_W_MM, lMm: STARTER_L_MM, offsetMm: 0 }],
+  list() {
+    const l = store.get('lp.stocks', null);
+    return Array.isArray(l) && l.length ? l : this.seed.slice();
+  },
+  get(id) { return this.list().find(s => s.id === id) || null; },
+  match(wMm, lMm) { return this.list().find(s => Math.abs(s.wMm - wMm) < 0.01 && Math.abs(s.lMm - lMm) < 0.01) || null; },
+  save(s) { const l = this.list().filter(x => x.id !== s.id); l.push(s); l.sort((a, b) => a.name.localeCompare(b.name)); store.set('lp.stocks', l); },
+  remove(id) { const l = this.list().filter(x => x.id !== id); store.set('lp.stocks', l.length ? l : this.seed.slice()); if (store.get('ptp.loaded', null) === id) store.set('ptp.loaded', this.list()[0].id); }
+};
+const stockLabel = s => `${s.name} · ${+s.wMm} × ${+s.lMm} mm printable`;
+function loadedStock() { return Stocks.get(store.get('ptp.loaded', 's-starter')) || Stocks.list()[0]; }
+const printerDpi = () => (store.get('ptp.dpi', 203) === 300 ? 300 : 203);
+// Blocking check before printing: the design must fit the stock the user says is loaded, at the printer's resolution.
+function checkFit(d, live) {
+  const s = loadedStock(), pd = live && live.dpi ? +live.dpi : printerDpi(), eps = 0.01, why = [];
+  if (d.stock.dpi !== pd) why.push(`the design is set up for ${d.stock.dpi} dpi but the printer is ${pd} dpi`);
+  if (d.stock.wMm > s.wMm + eps) why.push(`the design is ${+d.stock.wMm} mm wide but the loaded stock only prints ${+s.wMm} mm`);
+  if (d.stock.lMm > s.lMm + eps) why.push(`the design is ${+d.stock.lMm} mm long but the loaded stock only prints ${+s.lMm} mm${s.pitchMm > s.lMm ? ` (the rest of its ${+s.pitchMm} mm is tail)` : ''}`);
+  if (live) {
+    // label length is measured by the printer's media calibration, so it identifies the stock actually loaded
+    const measured = live.labelLength / dotsPerMm(pd), expect = +s.pitchMm || +s.lMm;
+    if (Math.abs(measured - expect) > 2) why.push(`the printer measures ${measured.toFixed(1)} mm tags but “${s.name}” is ${expect} mm`);
+    if (live.headLatch && live.headLatch !== 'ok') why.push('the print head is open');
+    if ((live.media && live.media !== 'ok') || +live.paperOut) why.push('the printer is out of media');
+    if (+live.paused) why.push('the printer is paused');
+  }
+  return { ok: !why.length, stock: s, why, live: !!live };
+}
+// The preset whose pitch matches what the printer measured, if exactly one does.
+function detectStock(live) {
+  if (!live || !live.labelLength) return null;
+  const mm = live.labelLength / dotsPerMm(+live.dpi || 203);
+  const hits = Stocks.list().filter(s => Math.abs((+s.pitchMm || +s.lMm) - mm) <= 2);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function normaliseDesign(d) {
+  if (!d || typeof d !== 'object' || !d.stock || !Array.isArray(d.elements)) throw new Error('Not a label design file');
+  d.version = 1; d.id = d.id || ('d-' + uid()); d.name = d.name || 'Untitled';
+  d.stock = Object.assign({ wMm: STARTER_W_MM, lMm: STARTER_L_MM, dpi: 203, feed: 'normal' }, d.stock);
+  d.stock.dpi = +d.stock.dpi === 300 ? 300 : 203;
+  if (d.stock.presetId === undefined) { const m = Stocks.match(+d.stock.wMm, +d.stock.lMm); d.stock.presetId = m ? m.id : null; }
+  d.elements = d.elements.filter(e => e && ['text', 'image', 'line', 'box'].includes(e.type)).map(e => {
+    const base = { id: e.id || uid(), name: e.name || e.type, x: 0, y: 0, w: 10, h: 10, rot: 0, hidden: false, locked: false };
+    const byType = {
+      text: { isVar: false, text: 'Text', varName: 'VALUE', varLabel: 'Value', format: 'text', prefix: '', suffix: '', sample: '', shrink: true,
+              font: 'Arial', sizePt: 10, stretchX: 1, stretchY: 1, weight: 400, align: 'left', threshold: 53.5 },
+      image: { src: '', fileName: '', natW: 1, natH: 1, threshold: 50, invert: false, keepAspect: true },
+      line: {}, box: { stroke: 2, fill: false }
+    }[e.type];
+    const el = Object.assign(base, byType, e);
+    ['x', 'y', 'w', 'h'].forEach(k => el[k] = Math.round(+el[k] || 0));
+    el.w = Math.max(1, el.w); el.h = Math.max(1, el.h);
+    el.rot = [0, 90, 180, 270].includes(+el.rot) ? +el.rot : 0;
+    return el;
+  });
+  return d;
+}
+
+// ---------- variables ----------
+function designVars(d) {
+  const seen = new Map();
+  // front → back order, matching the Layers list
+  [...d.elements].reverse().forEach(e => {
+    if (e.type === 'text' && e.isVar && e.varName && !seen.has(e.varName))
+      seen.set(e.varName, { name: e.varName, label: e.varLabel || e.varName, format: e.format, prefix: e.prefix, suffix: e.suffix, sample: e.sample });
+  });
+  return [...seen.values()];
+}
+function formatValue(raw, fmt) {
+  if (raw == null) return null;
+  const s = String(raw).trim();
+  if (s === '') return null;
+  if (fmt === 'num2' || fmt === 'num0') {
+    const n = parseFloat(s.replace(/[^0-9.\-]/g, ''));
+    if (!isFinite(n)) return null;
+    return n.toFixed(fmt === 'num2' ? 2 : 0);
+  }
+  return s;
+}
+function elementText(el, values) {
+  if (!el.isVar) return el.text || '';
+  const raw = values && Object.prototype.hasOwnProperty.call(values, el.varName) ? values[el.varName] : el.sample;
+  const v = formatValue(raw, el.format);
+  return v == null ? '' : (el.prefix || '') + v + (el.suffix || '');
+}
+
+// ---------- fonts ----------
+const FONT_LIST = ['Arial', 'Arial Narrow', 'Helvetica', 'Helvetica Neue', 'Avenir Next', 'Avenir Next Condensed', 'Futura', 'Gill Sans',
+                   'DIN Alternate', 'DIN Condensed', 'Verdana', 'Georgia', 'Times New Roman', 'Menlo', 'Courier New'];
+const cssFont = (el, px) => `${el.weight || 400} ${px}px "${el.font}", Arial, sans-serif`;
+const _mctx = document.createElement('canvas').getContext('2d');
+function fontMetrics(el, dpi) {
+  const px = ptToDots(el.sizePt, dpi);
+  _mctx.font = cssFont(el, px);
+  const m = _mctx.measureText('Hg');
+  const asc = m.fontBoundingBoxAscent || px * 0.905, desc = m.fontBoundingBoxDescent || px * 0.212;
+  return { px, asc, desc };
+}
+// Where the ink of a string actually starts and ends, relative to the drawing origin. Measured by rendering at
+// 8× and scanning (half-coverage edge), because browsers disagree about measureText().actualBoundingBoxLeft (Safari's is offset).
+const _inkCache = new Map();
+const _icv = document.createElement('canvas'), _icx = _icv.getContext('2d', { willReadFrequently: true });
+function inkExtents(t, el, px) {
+  const key = `${el.weight}|${el.font}|${px.toFixed(3)}|${t}`;
+  if (_inkCache.has(key)) return _inkCache.get(key);
+  const S = 8, pad = Math.ceil(px);
+  _icx.font = cssFont(el, px * S);
+  const adv = _icx.measureText(t).width / S;
+  const w = Math.ceil((adv + 2 * pad) * S), h = Math.ceil(px * 2 * S);
+  _icv.width = w; _icv.height = h;
+  _icx.font = cssFont(el, px * S); _icx.textBaseline = 'alphabetic'; _icx.fillStyle = '#000';
+  _icx.clearRect(0, 0, w, h);
+  _icx.fillText(t, pad * S, Math.round(px * 1.4 * S));
+  const data = _icx.getImageData(0, 0, w, h).data;
+  let first = -1, last = -1;
+  for (let x = 0; x < w && first < 0; x++) for (let y = 0; y < h; y++) if (data[(y * w + x) * 4 + 3] >= 128) { first = x; break; }
+  for (let x = w - 1; x >= 0 && last < 0; x--) for (let y = 0; y < h; y++) if (data[(y * w + x) * 4 + 3] >= 128) { last = x; break; }
+  const r = first < 0 ? { left: 0, right: 0 } : { left: first / S - pad, right: (last + 1) / S - pad };
+  if (_inkCache.size > 400) _inkCache.clear();
+  _inkCache.set(key, r);
+  return r;
+}
+function ensureFonts(d) {
+  if (!document.fonts || !document.fonts.load) return Promise.resolve();
+  const specs = new Set(d.elements.filter(e => e.type === 'text').map(e => cssFont(e, 40)));
+  return Promise.all([...specs].map(s => document.fonts.load(s).catch(() => {})));
+}
+
+// ---------- images ----------
+const imgCache = new Map();
+function getImage(src) {
+  if (!src) return Promise.resolve(null);
+  if (imgCache.has(src)) return imgCache.get(src).p;
+  const img = new Image();
+  const p = new Promise(res => { img.onload = () => res(img); img.onerror = () => res(null); });
+  img.src = src;
+  imgCache.set(src, { img, p });
+  return p;
+}
+const readyImage = src => { const c = imgCache.get(src); return c && c.img.complete && c.img.naturalWidth ? c.img : null; };
+function ensureImages(d) { return Promise.all(d.elements.filter(e => e.type === 'image').map(e => getImage(e.src))); }
+const ensureAssets = d => Promise.all([ensureFonts(d), ensureImages(d)]);
+
+// ---------- drawing one element (shared by the 1-bit renderer and the smooth editor view) ----------
+// Every element is an axis-aligned box x,y,w,h in label dots. Text and images are laid out in a "frame"
+// that is the box turned by -rot, so along = w for 0/180° and h for 90/270°.
+function drawElement(ctx, el, values, dpi) {
+  // fx/fy: optional sub-dot shift in label dots (fine placement relative to the 1-bit grid)
+  const cx = el.x + el.w / 2 + (+el.fx || 0), cy = el.y + el.h / 2 + (+el.fy || 0);
+  if (el.type === 'line' || el.type === 'box') {
+    ctx.fillStyle = '#000';
+    if (el.type === 'line' || el.fill) { ctx.fillRect(el.x, el.y, el.w, el.h); return; }
+    const s = Math.max(1, Math.min(el.stroke || 1, el.w / 2, el.h / 2));
+    ctx.fillRect(el.x, el.y, el.w, s); ctx.fillRect(el.x, el.y + el.h - s, el.w, s);
+    ctx.fillRect(el.x, el.y, s, el.h); ctx.fillRect(el.x + el.w - s, el.y, s, el.h);
+    return;
+  }
+  const side = el.rot === 90 || el.rot === 270;
+  const L = side ? el.h : el.w, A = side ? el.w : el.h;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(el.rot * Math.PI / 180);
+  if (el.type === 'image') {
+    const img = readyImage(el.src);
+    if (img) { ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(img, -L / 2, -A / 2, L, A); }
+  } else if (el.type === 'text') {
+    const t = elementText(el, values);
+    if (t) {
+      const { px, asc, desc } = fontMetrics(el, dpi);
+      ctx.font = cssFont(el, px);
+      ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#000';
+      const ink = inkExtents(t, el, px), kx = +el.stretchX || 1, ky = +el.stretchY || 1;
+      const inkL = -ink.left, inkW = (ink.right - ink.left) * kx;
+      const s = el.shrink && inkW > L ? L / inkW : 1;
+      const w = inkW * s;
+      const x0 = el.align === 'center' ? -w / 2 : el.align === 'right' ? L / 2 - w : -L / 2;
+      const base = (asc - desc) / 2;                   // baseline that centres the font's line box in the frame
+      ctx.translate(x0, base);
+      ctx.scale(s * kx, ky);
+      ctx.fillText(t, inkL, 0);
+    }
+  }
+  ctx.restore();
+}
+
+// ---------- 1-bit renderer ----------
+const _work = document.createElement('canvas');
+const _wctx = _work.getContext('2d', { willReadFrequently: true });
+// Returns a packed 1-bit bitmap (MSB first, rows padded to whole bytes) — exactly what goes into ^GFA.
+function renderBits(d, values, { skipIds } = {}) {
+  const { W, H } = labelDots(d), BPR = Math.ceil(W / 8);
+  const bits = new Uint8Array(BPR * H);
+  if (_work.width !== W || _work.height !== H) { _work.width = W; _work.height = H; }
+  for (const el of d.elements) {
+    if (el.hidden || (skipIds && skipIds.has(el.id))) continue;
+    if (el.type === 'image') { imageBits(el, d, bits, W, H, BPR); continue; }
+    _wctx.setTransform(1, 0, 0, 1, 0, 0);
+    _wctx.fillStyle = '#fff'; _wctx.fillRect(0, 0, W, H);
+    drawElement(_wctx, el, values, d.stock.dpi);
+    // text may overhang its box (descenders, unshrunk long values), so it is scanned over the whole label
+    const full = el.type === 'text';
+    const x0 = full ? 0 : Math.max(0, Math.floor(el.x) - 1), y0 = full ? 0 : Math.max(0, Math.floor(el.y) - 1);
+    const x1 = full ? W : Math.min(W, Math.ceil(el.x + el.w) + 1), y1 = full ? H : Math.min(H, Math.ceil(el.y + el.h) + 1);
+    if (x1 <= x0 || y1 <= y0) continue;
+    const px = _wctx.getImageData(x0, y0, x1 - x0, y1 - y0).data, bw = x1 - x0;
+    const thr = ((el.threshold == null ? 53.5 : el.threshold) / 100) * 255;
+    const inv = el.type === 'image' && el.invert;
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
+      const i = ((y - y0) * bw + (x - x0)) * 4;
+      const lum = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+      let on = lum < thr;
+      if (inv) on = !on && x >= el.x && x < el.x + el.w && y >= el.y && y < el.y + el.h;
+      if (on) bits[y * BPR + (x >> 3)] |= 0x80 >> (x & 7);
+    }
+  }
+  return { bits, W, H, BPR };
+}
+// Images: draw at 8× and average each 8×8 block, so every printer dot gets the true fraction of ink it covers
+// (browser image scaling isn't a real area average). Transparent areas count as white.
+const SS = 8, _ss = document.createElement('canvas'), _ssx = _ss.getContext('2d', { willReadFrequently: true });
+function imageBits(el, d, bits, W, H, BPR) {
+  const x0 = Math.max(0, Math.floor(el.x + (+el.fx || 0)) - 1), y0 = Math.max(0, Math.floor(el.y + (+el.fy || 0)) - 1);
+  const x1 = Math.min(W, Math.ceil(el.x + el.w + (+el.fx || 0)) + 1), y1 = Math.min(H, Math.ceil(el.y + el.h + (+el.fy || 0)) + 1);
+  const bw = x1 - x0, bh = y1 - y0; if (bw <= 0 || bh <= 0) return;
+  _ss.width = bw * SS; _ss.height = bh * SS;
+  _ssx.setTransform(1, 0, 0, 1, 0, 0); _ssx.fillStyle = '#fff'; _ssx.fillRect(0, 0, _ss.width, _ss.height);
+  _ssx.setTransform(SS, 0, 0, SS, -x0 * SS, -y0 * SS);
+  drawElement(_ssx, el, undefined, d.stock.dpi);
+  const px = _ssx.getImageData(0, 0, _ss.width, _ss.height).data, rw = _ss.width;
+  const thr = ((el.threshold == null ? 50 : el.threshold) / 100) * 255;
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++) {
+    let sum = 0;
+    for (let j = 0; j < SS; j++) { let i = ((by * SS + j) * rw + bx * SS) * 4; for (let k = 0; k < SS; k++, i += 4) sum += 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]; }
+    const lum = sum / (SS * SS), x = x0 + bx, y = y0 + by;
+    let on = lum < thr;
+    if (el.invert) on = !on && x >= el.x && x < el.x + el.w && y >= el.y && y < el.y + el.h;
+    if (on) bits[y * BPR + (x >> 3)] |= 0x80 >> (x & 7);
+  }
+}
+function rotate180({ bits, W, H, BPR }) {
+  const out = new Uint8Array(bits.length);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++)
+    if (bits[y * BPR + (x >> 3)] & (0x80 >> (x & 7))) { const X = W - 1 - x, Y = H - 1 - y; out[Y * BPR + (X >> 3)] |= 0x80 >> (X & 7); }
+  return { bits: out, W, H, BPR };
+}
+function paintBits(canvas, { bits, W, H, BPR }) {
+  if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
+  const ctx = canvas.getContext('2d'), img = ctx.createImageData(W, H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const on = bits[y * BPR + (x >> 3)] & (0x80 >> (x & 7)), i = (y * W + x) * 4, v = on ? 0 : 255;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// ---------- ZPL ----------
+function toHex(bits, BPR, H) {
+  const hex = '0123456789ABCDEF'; let s = '';
+  for (let r = 0; r < H; r++) {
+    for (let b = 0; b < BPR; b++) { const v = bits[r * BPR + b]; s += hex[v >> 4] + hex[v & 15]; }
+    s += '\n';
+  }
+  return s;
+}
+function labelZpl(d, values, qty, nudge, offsetDots = 0) {
+  const r = renderBits(d, values);
+  // Orientation, width and gap tracking are sent with every job: the printer does not keep them after a power cycle.
+  const po = d.stock.feed === 'rot180' ? 'N' : 'I';
+  // A negative "start" (offset) trims that many rows off the top of the image instead of moving it up.
+  const down = (nudge.y | 0) + Math.round(offsetDots);
+  const skip = Math.max(0, -down), H = r.H - skip;
+  const bits = skip ? r.bits.subarray(skip * r.BPR) : r.bits, total = bits.length;
+  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n^MNY\n^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
+}
+
+// ---------- printer ----------
+const Printer = {
+  get addr() { return String(store.get('ptp.ip', '') || '').trim(); },
+  get nudge() { return { x: store.get('ptp.ox', 0) | 0, y: store.get('ptp.oy', 0) | 0 }; },
+  // The printer sends no CORS headers: the request is fire-and-forget. We learn whether it left the
+  // browser (and whether the host answered at all), never whether a label came out.
+  async send(zpl) {
+    if (!this.addr) throw new Error('No printer address is set.');
+    await fetch(`http://${this.addr}/pstprnt`, { method: 'POST', mode: 'no-cors', body: zpl, headers: { 'Content-Type': 'text/plain' } });
+  },
+  // Live status from the ZBICORS program running on the printer (port 8080). Returns null if it doesn't answer.
+  get statusPort() { return store.get('ptp.sport', 8080) | 0 || 8080; },
+  async status(timeoutMs = 4000) {
+    if (!this.addr) return null;               // nothing is asked until an address is set
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ac && setTimeout(() => ac.abort(), timeoutMs);
+    try {
+      const r = await fetch(`http://${this.addr}:${this.statusPort}/status`, { cache: 'no-store', signal: ac && ac.signal });
+      const txt = (await r.text()).replace(/[\x00-\x1f]+$/, '');   // ZBI appends an end-of-transmission byte
+      const j = JSON.parse(txt); j.at = Date.now(); return j;
+    } catch { return null; }
+    finally { t && clearTimeout(t); }
+  },
+  async test() {
+    if (!this.addr) return false;
+    const ac = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const t = ac && setTimeout(() => ac.abort(), 4000);
+    try { await fetch(`http://${this.addr}/`, { mode: 'no-cors', cache: 'no-store', signal: ac && ac.signal }); return true; }
+    catch { return false; }
+    finally { t && clearTimeout(t); }
+  }
+};
+
+/* ================= App shell + Print view ================= */
+
+const App = {
+  design: null,          // the design currently open (both views share it)
+  view: 'print',
+  activeRow: 0,
+};
+
+// ---------- design lifecycle ----------
+function seedDesigns() {
+  if (!Designs.list().length) Designs.save(starterDesign(Kit.state.printer), { fileSaved: false });
+}
+function openDesign(id) {
+  const d = Designs.load(id) || Designs.load(Designs.list()[0].id);
+  App.design = d;
+  store.set('lp.current', d.id);
+  Designs.save(d);                       // bump lastUsed
+  App.activeRow = 0;
+  return ensureAssets(d).then(() => { renderPrint(); if (typeof Editor !== 'undefined') Editor.load(d); });
+}
+function persistDesign({ touch = false } = {}) {
+  Designs.save(App.design, { touch });
+  updateUnsaved();
+}
+function updateUnsaved() {
+  const saved = Designs.isFileSaved(App.design.id);
+  const dot = $('#unsavedDot'); if (dot) dot.classList.toggle('hidden', saved);
+}
+function downloadDesign() {
+  const d = App.design;
+  const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = fileNameFor(d);
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  Designs.save(d, { fileSaved: true });
+  updateUnsaved();
+}
+const fileNameFor = d => (d.name || 'label').replace(/[\\/:*?"<>|]+/g, '-').trim() + '.json';
+function openDesignFile() { const f = $('#openFile'); f.value = ''; f.click(); }
+$('#openFile').addEventListener('change', async e => {
+  const file = e.target.files && e.target.files[0]; if (!file) return;
+  try {
+    const d = normaliseDesign(JSON.parse(await file.text()));
+    Designs.save(d, { fileSaved: true });
+    await openDesign(d.id);
+  } catch (err) { alert(`Couldn't open ${file.name}: ${err.message}`); }
+});
+
+// ---------- view switching ----------
+function setView(name) {
+  App.view = name;
+  $$('#modeSwitch button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.view === name)));
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  store.set('lp.view', name);
+  if (name === 'print') { renderPrint(); refreshLive(); }
+  if (name === 'editor' && typeof Editor !== 'undefined') Editor.onShow();
+}
+$$('#modeSwitch button').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+$('#editDesign').addEventListener('click', () => setView('editor'));
+$('#usePrintBtn').addEventListener('click', () => setView('print'));
+
+// ---------- printer settings (both copies bind to the same keys) ----------
+function renderStockSelects() {
+  const opts = Stocks.list().map(st => `<option value="${esc(st.id)}">${esc(stockLabel(st))}${st.pitchMm > st.lMm ? ` (${+st.pitchMm} mm with tail)` : ''}</option>`).join('');
+  $$('.stock-select').forEach(sel => { sel.innerHTML = opts; sel.value = loadedStock().id; });
+}
+function syncSettingInputs() {
+  renderStockSelects();
+  $$('[data-setting]').forEach(inp => {
+    const k = inp.dataset.setting;
+    if (k === 'loaded') inp.value = loadedStock().id;
+    else if (k === 'dpi') inp.value = String(printerDpi());
+    else inp.value = k === 'ip' ? Printer.addr : store.get('ptp.' + k, 0);
+  });
+  $('#printerChipAddr').textContent = Printer.addr || 'Printer';
+}
+$$('[data-setting]').forEach(inp => inp.addEventListener('change', () => {
+  const k = inp.dataset.setting;
+  store.set('ptp.' + k, k === 'ip' ? inp.value.trim() : k === 'loaded' ? inp.value : k === 'dpi' ? +inp.value : (parseInt(inp.value, 10) || 0));
+  if (k === 'ip') { setPrinterDot(''); startLivePoll(); }
+  syncSettingInputs();
+  if (App.design) refreshPrintSummary();
+}));
+function setPrinterDot(state, title) {
+  const dot = $('#printerDot'); dot.className = 'dot' + (state ? ' ' + state : '');
+  $('#printerChip').title = title || 'Printer settings';
+}
+$$('.test-conn').forEach(b => b.addEventListener('click', async () => {
+  $$('.conn-result').forEach(s => s.textContent = 'Checking…');
+  const ok = await Printer.test();
+  const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+  $$('.conn-result').forEach(s => { s.textContent = ok ? `Reachable · ${t}` : `Not reachable · ${t}`; s.style.color = ok ? 'var(--ok)' : 'var(--err)'; });
+  setPrinterDot(ok ? 'ok' : 'err', ok ? `${Printer.addr} answered at ${t}` : `${Printer.addr} didn't answer at ${t}`);
+}));
+$$('.open-printer-page').forEach(a => a.addEventListener('click', e => { e.preventDefault(); window.open(`http://${Printer.addr}/`, '_blank'); }));
+$('#printerChip').addEventListener('click', () => {
+  if (App.view === 'editor') $('.panel-tabs [data-tab=printer]').click();
+  else { $('#printerSettings').open = true; $('#printerAddr').focus(); }
+});
+
+/* ---------------- Print view ---------------- */
+const rowsKey = () => 'lp.rows.' + App.design.id;
+function getRows() {
+  const r = store.get(rowsKey(), null);
+  return Array.isArray(r) && r.length ? r : [{ v: {}, q: 1 }];
+}
+function setRows(rows) { store.set(rowsKey(), rows); }
+
+function renderDesignSelect() {
+  const sel = $('#designSelect');
+  const list = Designs.list();
+  sel.innerHTML = `<optgroup label="Recent">${list.map(d => {
+    let size = ''; try { const s = JSON.parse(d.json).stock; size = ` · ${+s.wMm} × ${+s.lMm} mm`; } catch {}
+    return `<option value="${esc(d.id)}"${d.id === App.design.id ? ' selected' : ''}>${esc(d.name)}${size}</option>`;
+  }).join('')}</optgroup><option value="__open">Open design file…</option>`;
+}
+$('#designSelect').addEventListener('change', e => {
+  const v = e.target.value;
+  if (v === '__open') { e.target.value = App.design.id; openDesignFile(); return; }
+  openDesign(v);
+});
+
+function renderPrint() {
+  if (!App.design) return;
+  renderDesignSelect();
+  const vars = designVars(App.design);
+  const head = $('#rowsHead');
+  head.innerHTML = vars.map(v => `<th scope="col">${esc(v.label)}${v.format === 'num2' ? ' <span class="fmt muted">· 2 dp</span>' : v.format === 'num0' ? ' <span class="fmt muted">· whole</span>' : ''}</th>`).join('')
+    + '<th scope="col">Qty</th><th scope="col"><span class="visually-hidden"></span></th>';
+  const rows = getRows();
+  if (App.activeRow >= rows.length) App.activeRow = 0;
+  const tb = $('#rows'); tb.innerHTML = '';
+  rows.forEach((r, i) => tb.appendChild(rowEl(r, i, vars)));
+  refreshPrintSummary();
+}
+function rowEl(r, i, vars) {
+  const tr = document.createElement('tr');
+  tr.className = 'row' + (i === App.activeRow ? ' active' : '');
+  tr.dataset.row = i;
+  tr.innerHTML = vars.map(v => {
+    const num = v.format !== 'text';
+    return `<td class="valcell"><div class="value-wrap${v.prefix ? '' : ' no-prefix'}">${v.prefix ? `<span class="prefix">${esc(v.prefix)}</span>` : ''}
+      <input type="text" class="value${num ? ' num' : ''}" data-var="${esc(v.name)}" ${num ? 'inputmode="decimal"' : ''} placeholder="${esc(num ? (v.format === 'num2' ? '0.00' : '0') : v.label)}" aria-label="${esc(v.label)}, row ${i + 1}" autocomplete="off">
+      ${v.suffix ? `<span class="suffix">${esc(v.suffix)}</span>` : ''}</div></td>`;
+  }).join('') + `<td class="qty"><input type="number" class="qty num" min="1" step="1" aria-label="Quantity, row ${i + 1}"></td>
+    <td class="rm"><button class="rm-btn" title="Remove row"><svg class="icon"><use href="#i-x"/></svg></button></td>`;
+  $$('input.value', tr).forEach(inp => { inp.value = (r.v || {})[inp.dataset.var] || ''; });
+  $('input.qty', tr).value = r.q || 1;
+  return tr;
+}
+function readRows() {
+  return $$('#rows tr').map(tr => {
+    const v = {}; $$('input.value', tr).forEach(i => v[i.dataset.var] = i.value);
+    return { v, q: Math.max(1, parseInt($('input.qty', tr).value, 10) || 1) };
+  });
+}
+function rowJobs() {
+  const vars = designVars(App.design);
+  return readRows().filter(r => !vars.length || vars.some(v => formatValue(r.v[v.name], v.format) != null));
+}
+function setActiveRow(i) {
+  App.activeRow = i;
+  $$('#rows tr').forEach((tr, k) => tr.classList.toggle('active', k === i));
+  refreshPreview();
+}
+function refreshPrintSummary() {
+  const jobs = rowJobs(), vars = designVars(App.design);
+  const n = jobs.reduce((a, j) => a + j.q, 0);
+  const noun = vars.length === 1 ? vars[0].label.toLowerCase() : 'row';
+  $('#sumRows').textContent = vars.length ? `${jobs.length} ${noun}${jobs.length === 1 ? '' : 's'}` : '';
+  $('#sumLabels').textContent = `${n} label${n === 1 ? '' : 's'}`;
+  const live = App.live, fit = checkFit(App.design, live), line = $('#stockLine');
+  const mm = live ? (live.labelLength / dotsPerMm(+live.dpi || 203)).toFixed(1) : null;
+  const src = live ? `Printer ready · measures ${mm} mm tags · stock: ${esc(stockLabel(fit.stock))}${App.detected ? ' (detected)' : ''}.`
+                   : `Stock: ${esc(stockLabel(fit.stock))} (set manually — the printer's status service isn't answering).`;
+  line.className = 'stock-line' + (fit.ok ? '' : ' bad');
+  line.innerHTML = fit.ok
+    ? `<span class="dot ${live ? 'ok' : ''}"></span><span>${src} <button class="btn-link change-stock">Change</button> · <button class="btn-link recheck">Re-check</button></span>`
+    : `<span class="dot err"></span><span><b>Can't print yet:</b> ${esc(fit.why.join('; '))}. <button class="btn-link recheck">Re-check</button> · <button class="btn-link change-stock">Change stock</button></span>`;
+  if (!fit.ok) $('#status').className = 'status hidden';
+  const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = !n || !fit.ok;
+  refreshPreview();
+}
+function refreshPreview() {
+  const d = App.design; if (!d) return;
+  const rows = readRows(), r = rows[App.activeRow] || rows[0];
+  const vars = designVars(d);
+  // an empty row previews with the design's sample values so the layout is still visible
+  const hasVal = r && vars.some(v => formatValue(r.v[v.name], v.format) != null);
+  const values = hasVal ? r.v : undefined;
+  const c = $('#previewCanvas');
+  paintBits(c, renderBits(d, values));
+  const { W, H } = labelDots(d);
+  const scale = Math.max(0.5, Math.min(window.innerWidth <= 720 ? 1 : 1.5, 288 / W, 400 / H));
+  c.style.width = (W * scale) + 'px'; c.style.height = (H * scale) + 'px';
+  const first = vars[0];
+  const cap = hasVal && first ? `Row ${App.activeRow + 1} · ${esc(elementText({ isVar: true, varName: first.name, format: first.format, prefix: first.prefix, suffix: first.suffix }, r.v))}`
+                              : (vars.length ? 'Sample values' : esc(d.name));
+  $('#previewCap').innerHTML = `<span>${cap}</span><span>·</span><span>${+d.stock.wMm} × ${+d.stock.lMm} mm</span><span>·</span><span>feeds out ↓</span>`;
+}
+
+// row interactions (delegated)
+$('#rows').addEventListener('input', () => { setRows(readRows()); refreshPrintSummary(); clearStatusOnEdit(); });
+$('#rows').addEventListener('focusin', e => { const tr = e.target.closest('tr'); if (tr) setActiveRow(+tr.dataset.row); });
+$('#rows').addEventListener('focusout', e => {
+  const inp = e.target; if (!inp.classList.contains('value')) return;
+  const v = designVars(App.design).find(x => x.name === inp.dataset.var);
+  if (v && v.format !== 'text') { const f = formatValue(inp.value, v.format); if (f != null) inp.value = f; setRows(readRows()); }
+});
+$('#rows').addEventListener('click', e => {
+  const b = e.target.closest('.rm-btn'); if (!b) return;
+  const rows = readRows(); rows.splice(+b.closest('tr').dataset.row, 1);
+  setRows(rows.length ? rows : [{ v: {}, q: 1 }]);
+  App.activeRow = Math.min(App.activeRow, Math.max(0, rows.length - 1));
+  renderPrint();
+});
+$('#rows').addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  const inputs = $$('#rows input'), i = inputs.indexOf(e.target);
+  if (i < inputs.length - 1) inputs[i + 1].focus();
+  else addRow();
+});
+function addRow() {
+  const rows = readRows(); rows.push({ v: {}, q: 1 }); setRows(rows);
+  App.activeRow = rows.length - 1; renderPrint();
+  const tr = $$('#rows tr')[App.activeRow]; tr && $('input', tr).focus();
+}
+$('#addRow').addEventListener('click', addRow);
+
+// ---------- printing ----------
+let statusTimer = null;
+function showStatus(kind, html) {
+  const s = $('#status');
+  s.className = 'status ' + kind; s.innerHTML = html;
+}
+function clearStatusOnEdit() { const s = $('#status'); if (s.classList.contains('ok')) s.className = 'status hidden'; }
+$('#printBtn').addEventListener('click', async () => {
+  const jobs = rowJobs(); const n = jobs.reduce((a, j) => a + j.q, 0);
+  if (!n) return;
+  if (n > 50 && !confirm(`Print ${n} labels?`)) return;
+  const d = App.design, nudge = Printer.nudge, addr = esc(Printer.addr);
+  await ensureAssets(d);
+  await refreshLive();                                              // fresh printer status right before printing
+  const fit = checkFit(d, App.live);
+  if (!fit.ok) { refreshPrintSummary(); return; }                 // blocked: the design doesn't fit the loaded stock
+  const off = Math.round((+fit.stock.offsetMm || 0) * dotsPerMm(d.stock.dpi));
+  const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge, off)).join('');
+  const b = $('#printBtn'); b.disabled = true;
+  showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to ${addr}…</span>`);
+  try {
+    await Printer.send(zpl);
+    const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+    showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> to ${addr} at ${t}. The printer doesn't confirm receipt — if nothing came out, check it's on and try <button class="btn-link conn-inline test-conn-inline">Test connection</button>.</span>`);
+    setPrinterDot('ok', `${Printer.addr} accepted a job at ${t}`);
+  } catch {
+    showStatus('err', `<span class="dot err"></span><span>Couldn't reach ${addr}. Check the printer is on and the address is right.</span>`);
+    setPrinterDot('err', `Couldn't reach ${Printer.addr}`);
+    $('#printerSettings').open = true;
+  } finally { b.disabled = false; }
+});
+// ---------- live printer status (ZBICORS on the printer) ----------
+async function refreshLive() {
+  const j = await Printer.status();
+  App.live = j; App.detected = false;
+  if (j) {
+    const hit = detectStock(j);
+    if (hit) { App.detected = true; if (hit.id !== loadedStock().id) { store.set('ptp.loaded', hit.id); syncSettingInputs(); } }
+    const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
+    setPrinterDot(j.headLatch === 'ok' && j.media === 'ok' && !+j.paused ? 'ok' : 'err', `${Printer.addr}: ${j.headLatch === 'ok' ? 'head closed' : 'head open'}, media ${j.media}${+j.paused ? ', paused' : ''} · ${t}`);
+  }
+  if (App.design && App.view === 'print') refreshPrintSummary();
+  return j;
+}
+// The 30 s poll starts only once a printer address is set, so a page with no address asks nothing.
+let livePoll = null;
+function startLivePoll() {
+  if (livePoll || !Printer.addr) return;
+  livePoll = setInterval(() => { if (App.view === 'print' && !document.hidden) refreshLive(); }, 30000);
+}
+startLivePoll();
+window.addEventListener('focus', () => { if (App.view === 'print') refreshLive(); });
+$('#stockLine').addEventListener('click', e => {
+  if (e.target.closest('.recheck')) { refreshLive(); return; }
+  if (e.target.closest('.change-stock')) { $('#printerSettings').open = true; $('#loadedStock').focus(); }
+});
+$('#status').addEventListener('click', e => {
+  if (e.target.closest('.test-conn-inline')) { $('#printerSettings').open = true; $('#printerSettings .test-conn').click(); }
+});
+window.addEventListener('resize', () => { if (App.view === 'print') refreshPreview(); });
+
+/* ================= Editor ================= */
+// The editor selects, drags and resizes elements with its own pointer handling. What you see of the label is drawn
+// by the same renderer that prints, on #bitmapCanvas; the selection, handles, guides and marquee are drawn on
+// #editCanvas above it, which also takes the pointer. Geometry is in label dots.
+
+/* geometry:begin */
+// The editor's pure geometry, with no DOM: hit tests, handles, resizing and the marquee. A box is { x, y, w, h } in
+// label dots. tools/test_designer.mjs runs this block on its own.
+const Geom = (() => {
+  // Each handle and the edges it moves: -1 the left or top edge, 1 the right or bottom edge, 0 neither.
+  const HANDLES = { tl: [-1, -1], tr: [1, -1], br: [1, 1], bl: [-1, 1], t: [0, -1], r: [1, 0], b: [0, 1], l: [-1, 0] };
+  const CURSORS = { tl: 'nwse-resize', br: 'nwse-resize', tr: 'nesw-resize', bl: 'nesw-resize',
+                    t: 'ns-resize', b: 'ns-resize', l: 'ew-resize', r: 'ew-resize' };
+  const contains = (b, p) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+  // The handles an element shows, corners first. A locked or hidden element has none. Text stretches only along its
+  // reading direction and a line only along its length; boxes and images have all eight.
+  function handlesFor(el) {
+    if (el.locked || el.hidden) return [];
+    if (el.type === 'text') return el.rot === 90 || el.rot === 270 ? ['t', 'b'] : ['l', 'r'];
+    if (el.type === 'line') return el.w >= el.h ? ['l', 'r'] : ['t', 'b'];
+    return ['tl', 'tr', 'br', 'bl', 't', 'r', 'b', 'l'];
+  }
+  function handlePos(b, h) {
+    const [sx, sy] = HANDLES[h];
+    return { x: b.x + b.w * (sx + 1) / 2, y: b.y + b.h * (sy + 1) / 2 };
+  }
+  // The first of `names` whose square, `tol` dots either side of the handle's centre, holds p; else null.
+  function hitHandle(b, names, p, tol) {
+    for (const h of names) {
+      const c = handlePos(b, h);
+      if (Math.abs(p.x - c.x) <= tol && Math.abs(p.y - c.y) <= tol) return h;
+    }
+    return null;
+  }
+  // The topmost visible element whose box holds p. Elements are drawn back to front in array order.
+  function hitElement(els, p) {
+    for (let i = els.length - 1; i >= 0; i--) if (!els[i].hidden && contains(els[i], p)) return els[i];
+    return null;
+  }
+  // What a press at p takes: a handle of `one` (the single selected element, or null) comes before any element's
+  // body, even one drawn above it; otherwise the topmost element there, or none.
+  function pick(els, one, p, tol) {
+    const h = one ? hitHandle(one, handlesFor(one), p, tol) : null;
+    return h ? { handle: h, el: one } : { handle: null, el: hitElement(els, p) };
+  }
+  function union(bs) {
+    const x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y));
+    return { x, y, w: Math.max(...bs.map(b => b.x + b.w)) - x, h: Math.max(...bs.map(b => b.y + b.h)) - y };
+  }
+  function rectFrom(a, b) {
+    return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) };
+  }
+  // Ids of the visible elements the rectangle r touches: any overlap, or a shared edge, counts. Locked ones count.
+  function marquee(els, r) {
+    return els.filter(e => !e.hidden && e.x <= r.x + r.w && e.x + e.w >= r.x && e.y <= r.y + r.h && e.y + e.h >= r.y)
+              .map(e => e.id);
+  }
+  // Box b resized by handle h after the pointer moved dx, dy dots. The result is in whole dots, at least 1 dot each
+  // way, and never flips: past the fixed edge the box stays 1 dot.
+  //   Plain: the moving edge follows the pointer and the opposite edge stays exactly where it was.
+  //   o.centre: both edges move, so w and h change by even numbers of dots and the centre stays exactly.
+  //   o.ratio (corner handles only): the scale is s = (w' + h') / (w + h), where w' and h' are the sizes the pointer
+  //   asks for. The longer side becomes round(long * s); the shorter is that times short / long, rounded, so the
+  //   ratio holds within half a dot (one dot from the centre, where each size is then taken to the same parity).
+  function resize(b, h, dx, dy, o) {
+    const [sx, sy] = HANDLES[h], k = o && o.centre ? 2 : 1;
+    let w = sx ? b.w + k * sx * dx : b.w, hh = sy ? b.h + k * sy * dy : b.h;
+    if (o && o.ratio && sx && sy) {
+      const s = (Math.max(0, w) + Math.max(0, hh)) / (b.w + b.h), wide = b.w >= b.h;
+      const long = Math.max(1, Math.round((wide ? b.w : b.h) * s));
+      const short = Math.max(1, Math.round(long * (wide ? b.h / b.w : b.w / b.h)));
+      w = wide ? long : short; hh = wide ? short : long;
+    }
+    w = Math.max(1, Math.round(w)); hh = Math.max(1, Math.round(hh));
+    if (k === 2) {
+      // keep the parity of the original size so the centre stays on the same dot or half dot
+      const even = (v, v0) => Math.max(v0 % 2 ? 1 : 2, v0 + 2 * Math.round((v - v0) / 2));
+      w = even(w, b.w); hh = even(hh, b.h);
+      return { x: b.x + (b.w - w) / 2, y: b.y + (b.h - hh) / 2, w, h: hh };
+    }
+    return { x: sx < 0 ? b.x + b.w - w : b.x, y: sy < 0 ? b.y + b.h - hh : b.y, w, h: hh };
+  }
+  return { HANDLES, CURSORS, contains, handlesFor, handlePos, hitHandle, hitElement, pick, union, rectFrom, marquee, resize };
+})();
+/* geometry:end */
+
+const HANDLE_PX = 8;         // handle size on screen, CSS px
+const HANDLE_TOUCH_PX = 24;  // handle hit size for touch and pen, CSS px
+const DRAG_PX = 3;           // the pointer moves this far before a press becomes a drag, CSS px
+
+const Editor = {
+  z: 3, M: 28, cv: null, dpr: 1, sel: [], tool: 'select',
+  grid: store.get('lp.grid', true), snap: store.get('lp.snap', true), oneBit: store.get('lp.1bit', true),
+  hist: [], hi: -1, guides: [], g: null, shownOnce: false, rafPending: false, ovPending: false,
+
+  init() {
+    const cv = this.cv = $('#editCanvas');
+    cv.addEventListener('pointerdown', e => this.onPointerDown(e));
+    cv.addEventListener('pointermove', e => this.onPointerMove(e));
+    cv.addEventListener('pointerup', e => this.onPointerUp(e));
+    cv.addEventListener('pointercancel', e => { if (this.g && this.g.pid === e.pointerId) this.cancelGesture(); });
+    cv.addEventListener('lostpointercapture', e => { if (this.g && this.g.pid === e.pointerId) this.cancelGesture(); });
+    cv.addEventListener('pointerleave', () => { if (!this.g) this.hideCursor(); });
+    cv.addEventListener('contextmenu', e => e.preventDefault());
+    this.wireChrome();
+  },
+
+  get d() { return App.design; },
+  get dpmm() { return dotsPerMm(this.d.stock.dpi); },
+  el(id) { return this.d.elements.find(e => e.id === id); },
+  selEls() { return this.sel.map(id => this.el(id)).filter(Boolean); },
+
+  load(d) {
+    this.hist = [JSON.stringify(d)]; this.hi = 0; this.sel = []; this.g = null; this.guides = [];
+    this.fitZoom(); this.layout(); this.rebuild(); this.refreshAll();
+    $('#designMenuName').textContent = d.name; updateUnsaved();
+  },
+  onShow() {
+    if (!this.shownOnce) { this.shownOnce = true; this.fitZoom(); this.layout(); }
+    this.render(); this.refreshAll();
+  },
+
+  /* ---------- geometry / layout ---------- */
+  fitZoom() {
+    const st = $('#stage'); const { W, H } = labelDots(this.d);
+    const aw = (st.clientWidth || 800) - 2 * this.M - 80, ah = (st.clientHeight || 600) - 2 * this.M - 80;
+    this.z = Math.max(1, Math.min(8, Math.floor(Math.min(aw / W, ah / H)) || 1));
+  },
+  setZoom(z) { this.z = Math.max(1, Math.min(8, z)); this.layout(); this.render(); },
+  layout() {
+    const { W, H } = labelDots(this.d), z = this.z, M = this.M;
+    const lc = $('#labelCanvas');
+    lc.style.width = W * z + 'px'; lc.style.height = H * z + 'px';
+    // the editing canvas reaches M px past the label so handles at its edges can be grabbed
+    const cw = W * z + 2 * M, ch = H * z + 2 * M, cv = this.cv, dpr = this.dpr = window.devicePixelRatio || 1;
+    Object.assign($('#editHost').style, { left: -M + 'px', top: -M + 'px', width: cw + 'px', height: ch + 'px' });
+    cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
+    cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+    const bc = $('#bitmapCanvas'); bc.style.width = W * z + 'px'; bc.style.height = H * z + 'px';
+    // rulers
+    const ppm = this.dpmm * z, rx = $('#rulerX'), ry = $('#rulerY');
+    rx.style.width = W * z + 'px'; rx.style.height = '20px'; ry.style.height = H * z + 'px'; ry.style.width = '20px';
+    const ticks = (el, mm, horiz) => {
+      $$('.t,.l', el).forEach(n => n.remove());
+      const step = ppm < 4 ? 5 : 1, lab = ppm < 4 ? 10 : 5;
+      for (let i = 0; i <= mm; i += step) {
+        const t = document.createElement('span'); t.className = 't' + (i % 5 === 0 ? ' major' : '');
+        t.style[horiz ? 'left' : 'top'] = (i * ppm) + 'px'; el.appendChild(t);
+        if (i % lab === 0 && i < mm) { const l = document.createElement('span'); l.className = 'l'; l.textContent = i; l.style[horiz ? 'left' : 'top'] = (i * ppm) + 'px'; el.appendChild(l); }
+      }
+    };
+    ticks(rx, Math.floor(W / this.dpmm), true); ticks(ry, Math.floor(H / this.dpmm), false);
+    const g = $('#gridOverlay');
+    g.style.backgroundSize = ppm < 4 ? `${ppm * 5}px ${ppm * 5}px, ${ppm * 5}px ${ppm * 5}px, ${ppm * 5}px ${ppm * 5}px, ${ppm * 5}px ${ppm * 5}px`
+                                     : `${ppm}px ${ppm}px, ${ppm}px ${ppm}px, ${ppm * 5}px ${ppm * 5}px, ${ppm * 5}px ${ppm * 5}px`;
+    g.classList.toggle('hidden', !this.grid);
+    $('#zoomVal').textContent = $('#zoomStatus').textContent = z * 100 + ' %';
+    $('#sizeStatus').textContent = `${+this.d.stock.wMm} × ${+this.d.stock.lMm} mm · ${this.d.stock.dpi} dpi`;
+    this.paint();
+  },
+
+  /* ---------- selection ---------- */
+  // after a structural change: drop selected elements that are gone or hidden, then redraw
+  rebuild() {
+    this.sel = this.sel.filter(id => this.el(id) && !this.el(id).hidden);
+    this.render();
+  },
+  // after a change of geometry or visibility: the same, without refreshing the panels
+  syncSel() { this.select(this.sel, true); },
+  select(ids, silent) {
+    this.sel = ids.filter(id => { const e = this.el(id); return e && !e.hidden; });
+    this.paint();
+    if (!silent) { this.refreshLayers(); this.refreshPanel(); this.refreshSelStatus(); }   // silent callers refresh what they need
+  },
+
+  /* ---------- snapping ---------- */
+  snapTargets(excl) {
+    const { W, H } = labelDots(this.d), xs = [0, W / 2, W], ys = [0, H / 2, H];
+    for (const e of this.d.elements) if (!excl.has(e.id) && !e.hidden) { xs.push(e.x, e.x + e.w / 2, e.x + e.w); ys.push(e.y, e.y + e.h / 2, e.y + e.h); }
+    return { xs, ys };
+  },
+  // Where a box of w x h dots dragged to x, y lands: snapped to the label's edges and centre, other elements' edges
+  // and centres, then the 1 mm grid, within 5 screen px; whole dots. Sets the guides to draw.
+  snapMove(x, y, w, h, excl, noSnap) {
+    this.guides = [];
+    if (this.snap && !noSnap) {
+      const { xs, ys } = this.snapTargets(excl), tol = 5 / this.z, g = this.dpmm;
+      const best = (pos, size, targets) => {
+        let bd = tol, out = null;
+        for (const [k, off] of [[0, 0], [1, size / 2], [2, size]]) for (const t of targets) {
+          const dd = Math.abs(pos + off - t); if (dd < bd) { bd = dd; out = { v: t - off, line: t }; }
+        }
+        return out;
+      };
+      const bx = best(x, w, xs), by = best(y, h, ys);
+      if (bx) { x = bx.v; this.guides.push({ x: bx.line }); } else { const gx = Math.round(x / g) * g; if (Math.abs(gx - x) < tol) x = gx; }
+      if (by) { y = by.v; this.guides.push({ y: by.line }); } else { const gy = Math.round(y / g) * g; if (Math.abs(gy - y) < tol) y = gy; }
+    }
+    return { x: Math.round(x), y: Math.round(y) };
+  },
+
+  /* ---------- pointer: select, marquee, move, resize ---------- */
+  // pointer position in label dots
+  ptr(e) {
+    const r = this.cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left - this.M) / this.z, y: (e.clientY - r.top - this.M) / this.z };
+  },
+  // half a handle's hit size, in dots: larger for a finger or a pen
+  handleTol(type) { return (type === 'touch' || type === 'pen' ? HANDLE_TOUCH_PX : HANDLE_PX) / 2 / this.z; },
+  pickAt(p, type) {
+    const one = this.sel.length === 1 ? this.el(this.sel[0]) : null;
+    return Geom.pick(this.d.elements, one, p, this.handleTol(type));
+  },
+  inGroup(p) { return this.sel.length > 1 && Geom.contains(Geom.union(this.selEls()), p); },
+  hoverCursor(p, type) {
+    const k = this.pickAt(p, type);
+    if (k.handle) return Geom.CURSORS[k.handle];
+    if (this.inGroup(p)) return 'move';
+    return k.el && !k.el.locked ? 'move' : 'default';
+  },
+  // The model is written once, when a gesture ends; until then the gesture holds where things would go.
+  onPointerDown(e) {
+    if (!this.d || !e.isPrimary || e.button !== 0) return;
+    this.cancelGesture();   // a gesture whose release never arrived is dropped, not left holding the pointer
+    const p = this.ptr(e);
+    if (this.tool !== 'select' && this.tool !== 'image') { this.place(p); return; }
+    try { this.cv.setPointerCapture(e.pointerId); } catch { /* the gesture still works without capture */ }
+    const g = this.g = { pid: e.pointerId, start: p, cx: e.clientX, cy: e.clientY, kind: 'none', live: false };
+    const k = this.pickAt(p, e.pointerType), hit = k.el;
+    if (k.handle) {
+      const from = { x: hit.x, y: hit.y, w: hit.w, h: hit.h };
+      Object.assign(g, { kind: 'resize', id: hit.id, h: k.handle, from, box: from });
+      return;
+    }
+    if (e.shiftKey) {
+      if (hit) this.select(this.sel.includes(hit.id) ? this.sel.filter(i => i !== hit.id) : [...this.sel, hit.id]);
+      else Object.assign(g, { kind: 'marquee', base: this.sel.slice(), rect: null });
+      return;
+    }
+    const group = this.inGroup(p);
+    if (!hit && !group) { this.select([]); Object.assign(g, { kind: 'marquee', base: [], rect: null }); return; }
+    if (hit && !group && !this.sel.includes(hit.id)) this.select([hit.id]);
+    // a drag moves the whole selection; locked elements stay where they are
+    const movers = this.selEls().filter(el => !el.locked);
+    if (movers.length) {
+      Object.assign(g, { kind: 'move', ids: movers.map(el => el.id), from: movers.map(el => ({ x: el.x, y: el.y })),
+                         bbox: Geom.union(movers), dx: 0, dy: 0 });
+    }
+  },
+  onPointerMove(e) {
+    if (!this.d) return;
+    const p = this.ptr(e), g = this.g;
+    this.showCursor(p);
+    if (!g) { this.cv.style.cursor = this.hoverCursor(p, e.pointerType); return; }
+    if (e.pointerId !== g.pid || g.kind === 'none') return;
+    if (!g.live) {
+      if (Math.hypot(e.clientX - g.cx, e.clientY - g.cy) < DRAG_PX) return;
+      g.live = true;
+    }
+    const dx = p.x - g.start.x, dy = p.y - g.start.y;
+    if (g.kind === 'move') {
+      const b = g.bbox, s = this.snapMove(b.x + dx, b.y + dy, b.w, b.h, new Set(g.ids), e.metaKey || e.ctrlKey);
+      g.dx = s.x - b.x; g.dy = s.y - b.y;
+      this.liveStatus({ x: s.x, y: s.y, w: b.w, h: b.h });
+    } else if (g.kind === 'resize') {
+      g.box = Geom.resize(g.from, g.h, dx, dy, { ratio: !e.shiftKey, centre: e.altKey });
+      this.liveStatus(g.box);
+    } else if (g.kind === 'marquee') {
+      g.rect = Geom.rectFrom(g.start, p);
+    }
+    this.paint();
+  },
+  onPointerUp(e) {
+    const g = this.g;
+    if (!g || e.pointerId !== g.pid) return;
+    this.endGesture();
+    this.cv.style.cursor = this.hoverCursor(this.ptr(e), e.pointerType);
+    if (g.kind === 'move' && (g.dx || g.dy)) {
+      g.ids.forEach((id, i) => { const el = this.el(id); if (el) { el.x = g.from[i].x + g.dx; el.y = g.from[i].y + g.dy; } });
+      this.commit({ geometry: true });
+    } else if (g.kind === 'resize' && ['x', 'y', 'w', 'h'].some(k => g.box[k] !== g.from[k])) {
+      const el = this.el(g.id);
+      if (el) Object.assign(el, { x: g.box.x, y: g.box.y, w: g.box.w, h: g.box.h });
+      this.commit({ geometry: true });
+    } else if (g.kind === 'marquee' && g.rect) {
+      this.select([...new Set([...g.base, ...Geom.marquee(this.d.elements, g.rect)])]);
+    }
+  },
+  endGesture() {
+    const g = this.g;
+    this.g = null; this.guides = [];
+    try { if (g && this.cv.hasPointerCapture(g.pid)) this.cv.releasePointerCapture(g.pid); } catch { /* already released */ }
+    this.paint(); this.refreshSelStatus();
+  },
+  // Escape or a cancelled pointer: forget the gesture; the model was not touched. True if there was one.
+  cancelGesture() {
+    if (!this.g) return false;
+    this.endGesture();
+    return true;
+  },
+  // the box an element is drawn at, including a gesture in progress
+  liveBox(el) {
+    const g = this.g;
+    if (g && g.live && g.kind === 'move') {
+      const i = g.ids.indexOf(el.id);
+      if (i >= 0) return { x: g.from[i].x + g.dx, y: g.from[i].y + g.dy, w: el.w, h: el.h };
+    }
+    if (g && g.live && g.kind === 'resize' && g.id === el.id) return g.box;
+    return el;
+  },
+
+  /* ---------- placing new elements ---------- */
+  place(p) {
+    const g = this.dpmm;
+    let x = Math.round(p.x), y = Math.round(p.y);
+    if (this.snap) { x = Math.round(x / g) * g; y = Math.round(y / g) * g; }
+    const { W } = labelDots(this.d);
+    let el;
+    if (this.tool === 'text') {
+      el = normaliseDesign({ stock: this.d.stock, elements: [{ type: 'text', name: 'Text', text: 'Text', sizePt: 10, x, y }] }).elements[0];
+      const { asc, desc } = fontMetrics(el, this.d.stock.dpi);
+      el.h = Math.round(asc + desc); el.w = Math.max(16, Math.round(this.inkWidth(el) + 2)); el.y = Math.round(y - el.h / 2);
+    } else if (this.tool === 'line') {
+      el = { id: uid(), type: 'line', name: 'Line', x, y, w: Math.max(8, Math.min(10 * g, W - x)), h: 2, rot: 0, hidden: false, locked: false };
+    } else if (this.tool === 'box') {
+      el = { id: uid(), type: 'box', name: 'Box', x, y, w: 8 * g, h: 6 * g, rot: 0, hidden: false, locked: false, stroke: 2, fill: false };
+    }
+    if (!el) return;
+    el.name = this.uniqueName(el.name);
+    this.d.elements.push(el);
+    this.setTool('select');
+    this.sel = [el.id];
+    this.rebuild(); this.commit({ structure: true });
+  },
+  inkWidth(el) {
+    const { px } = fontMetrics(el, this.d.stock.dpi), ink = inkExtents(elementText(el), el, px);
+    return ink.right - ink.left;
+  },
+  uniqueName(base) {
+    const names = new Set(this.d.elements.map(e => e.name));
+    if (!names.has(base)) return base;
+    let i = 2; while (names.has(`${base} ${i}`)) i++; return `${base} ${i}`;
+  },
+  setTool(t) {
+    this.tool = t;
+    $$('#tools .tool').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tool === t)));
+    $('#labelCanvas').classList.toggle('tool-place', t !== 'select');
+    if (t === 'image') { this.pendingImage = 'new'; const f = $('#imageFile'); f.value = ''; f.click(); this.setTool('select'); }
+  },
+
+  /* ---------- images ---------- */
+  async loadImageFile(file) {
+    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+    let img = await getImage(src);
+    if (!img) throw new Error('unreadable image');
+    // rasterise SVGs generously, and shrink huge photos so the design file stays small
+    const isSvg = /^data:image\/svg/.test(src);
+    const longest = Math.max(img.naturalWidth || 1, img.naturalHeight || 1);
+    const target = isSvg ? Math.max(1200, longest) : Math.min(1600, longest);
+    if (isSvg || longest > 1600) {
+      const k = target / longest, c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round((img.naturalWidth || 300) * k)); c.height = Math.max(1, Math.round((img.naturalHeight || 150) * k));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const s2 = c.toDataURL('image/png'); img = await getImage(s2);
+      return { src: s2, natW: c.width, natH: c.height, fileName: file.name };
+    }
+    return { src, natW: img.naturalWidth, natH: img.naturalHeight, fileName: file.name };
+  },
+  async trimmed(el) {
+    const img = await getImage(el.src); if (!img) return null;
+    const w = el.natW, h = el.natH, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const ctx = c.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0, w, h);
+    const px = ctx.getImageData(0, 0, w, h).data, thr = el.threshold / 100 * 255;
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, a = px[i + 3] / 255;
+      const lum = (0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2]) * a + 255 * (1 - a);
+      if ((lum < thr) !== !!el.invert) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0) return null;
+    if (x0 === 0 && y0 === 0 && x1 === w - 1 && y1 === h - 1) return { src: el.src, natW: w, natH: h };
+    const o = document.createElement('canvas'); o.width = x1 - x0 + 1; o.height = y1 - y0 + 1;
+    o.getContext('2d').drawImage(c, x0, y0, o.width, o.height, 0, 0, o.width, o.height);
+    const src = o.toDataURL('image/png'); await getImage(src);
+    return { src, natW: o.width, natH: o.height };
+  },
+  fitRect(area) {
+    const { W, H } = labelDots(this.d);
+    return { whole: [0, 0, W, H], left: [0, 0, W / 2, H], right: [W / 2, 0, W / 2, H], top: [0, 0, W, H / 2], bottom: [0, H / 2, W, H / 2] }[area] || [0, 0, W, H];
+  },
+  async autoFit(el, { area = 'whole', marginMm = 1, trim = true, rotate = true, rect } = {}) {
+    if (trim) { const t = await this.trimmed(el); if (t) Object.assign(el, t); }
+    const [rx, ry, rw, rh] = rect || this.fitRect(area), m = marginMm * this.dpmm;
+    const ax = rx + m, ay = ry + m, aw = Math.max(1, rw - 2 * m), ah = Math.max(1, rh - 2 * m);
+    const nw = el.natW, nh = el.natH;
+    const s0 = Math.min(aw / nw, ah / nh), s90 = Math.min(aw / nh, ah / nw);
+    let side = el.rot === 90 || el.rot === 270;
+    if (rotate) side = s90 > s0 * 1.001;
+    el.rot = side ? (el.rot === 270 ? 270 : 90) : (el.rot === 180 ? 180 : 0);
+    const s = side ? s90 : s0, L = Math.max(1, Math.floor(nw * s)), A = Math.max(1, Math.floor(nh * s));
+    el.w = side ? A : L; el.h = side ? L : A;
+    el.x = Math.round(ax + (aw - el.w) / 2); el.y = Math.round(ay + (ah - el.h) / 2);
+  },
+
+  /* ---------- rendering ---------- */
+  render() {
+    if (this.rafPending) return;
+    this.rafPending = true;
+    requestAnimationFrame(() => { this.rafPending = false; this.renderNow(); });
+  },
+  renderNow() {
+    const d = this.d; if (!d) return;
+    const bc = $('#bitmapCanvas'), { W, H } = labelDots(d), z = this.z;
+    if (this.oneBit) {
+      paintBits(bc, renderBits(d));
+    } else {
+      const dpr = window.devicePixelRatio || 1;
+      bc.width = Math.round(W * z * dpr); bc.height = Math.round(H * z * dpr);
+      const ctx = bc.getContext('2d');
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, bc.width, bc.height);
+      ctx.setTransform(z * dpr, 0, 0, z * dpr, 0, 0);
+      for (const el of d.elements) if (!el.hidden) drawElement(ctx, el, undefined, d.stock.dpi);
+    }
+    bc.style.imageRendering = this.oneBit ? 'pixelated' : 'auto';
+    bc.style.width = W * z + 'px'; bc.style.height = H * z + 'px';
+    this.drawOverlay();
+  },
+  // redraw the editing canvas on the next frame
+  paint() {
+    if (this.ovPending) return;
+    this.ovPending = true;
+    requestAnimationFrame(() => { this.ovPending = false; this.drawOverlay(); });
+  },
+  drawOverlay() {
+    if (!this.d || !this.cv) return;
+    const cv = this.cv, ctx = cv.getContext('2d'), r = this.dpr, z = this.z, M = this.M;
+    const css = getComputedStyle(document.documentElement);
+    const sel = css.getPropertyValue('--sel').trim() || '#2f6fdb', err = css.getPropertyValue('--err').trim() || '#b42318';
+    const surface = css.getPropertyValue('--surface').trim() || '#fff';
+    const { W, H } = labelDots(this.d);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(r, 0, 0, r, 0, 0);
+    const X = v => M + v * z, Y = v => M + v * z;
+    // elements past the label edge, and empty text boxes, get an outline so they can be found
+    for (const el of this.d.elements) {
+      if (el.hidden) continue;
+      const out = el.x < 0 || el.y < 0 || el.x + el.w > W || el.y + el.h > H;
+      const empty = el.type === 'text' && !elementText(el);
+      if (!out && !empty) continue;
+      ctx.strokeStyle = out ? err : sel; ctx.globalAlpha = out ? 0.9 : 0.5; ctx.setLineDash(out ? [] : [3, 3]); ctx.lineWidth = 1;
+      ctx.strokeRect(X(el.x) + 0.5, Y(el.y) + 0.5, el.w * z - 1, el.h * z - 1);
+    }
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+    // snap guides
+    ctx.strokeStyle = '#d6309b'; ctx.lineWidth = 1;
+    for (const g of this.guides) {
+      ctx.beginPath();
+      if (g.x != null) { ctx.moveTo(X(g.x) + 0.5, 0); ctx.lineTo(X(g.x) + 0.5, H * z + 2 * M); }
+      else { ctx.moveTo(0, Y(g.y) + 0.5); ctx.lineTo(W * z + 2 * M, Y(g.y) + 0.5); }
+      ctx.stroke();
+    }
+    // selection outlines, the group's box, and the handles of a single selection
+    const els = this.selEls(), boxes = els.map(el => this.liveBox(el));
+    ctx.strokeStyle = sel; ctx.lineWidth = 1;
+    for (const b of boxes) ctx.strokeRect(X(b.x) + 0.5, Y(b.y) + 0.5, Math.max(1, b.w * z - 1), Math.max(1, b.h * z - 1));
+    if (boxes.length > 1) {
+      const u = Geom.union(boxes);
+      ctx.setLineDash([4, 3]); ctx.strokeRect(X(u.x) - 1.5, Y(u.y) - 1.5, u.w * z + 3, u.h * z + 3); ctx.setLineDash([]);
+    }
+    if (els.length === 1) {
+      const el = els[0], b = boxes[0], s = HANDLE_PX;
+      ctx.fillStyle = surface;
+      for (const h of Geom.handlesFor(el)) {
+        const c = Geom.handlePos(b, h), hx = Math.round(X(c.x) - s / 2) + 0.5, hy = Math.round(Y(c.y) - s / 2) + 0.5;
+        ctx.fillRect(hx, hy, s - 1, s - 1); ctx.strokeRect(hx, hy, s - 1, s - 1);
+      }
+      // selection tag (variable or name) and size
+      const bx = X(b.x), by = Y(b.y), bw = b.w * z, bh = b.h * z;
+      const tag = el.type === 'text' && el.isVar ? `{${el.varName}}` : el.name + (el.locked ? ' · locked' : '');
+      ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw = ctx.measureText(tag).width + 12;
+      ctx.fillStyle = sel; this.roundRect(ctx, bx - 0.5, Math.max(0, by - 21), tw, 17, 3); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.textBaseline = 'middle'; ctx.fillText(tag, bx + 5.5, Math.max(0, by - 21) + 9);
+      const dim = `${fmtMm(b.w, this.d.stock.dpi)} × ${fmtMm(b.h, this.d.stock.dpi)} mm`;
+      ctx.font = '10.5px -apple-system, BlinkMacSystemFont, sans-serif';
+      const dw = ctx.measureText(dim).width + 10, dy = Math.min(cv.height / r - 16, by + bh + 5);
+      ctx.fillStyle = surface; this.roundRect(ctx, bx + bw / 2 - dw / 2, dy, dw, 15, 3); ctx.fill();
+      ctx.fillStyle = sel; ctx.fillText(dim, bx + bw / 2 - dw / 2 + 5, dy + 8);
+    }
+    // the marquee
+    const g = this.g;
+    if (g && g.kind === 'marquee' && g.rect) {
+      const q = g.rect;
+      ctx.fillStyle = css.getPropertyValue('--sel-soft').trim() || 'rgba(47,111,219,.12)';
+      ctx.fillRect(X(q.x), Y(q.y), q.w * z, q.h * z);
+      ctx.strokeStyle = sel; ctx.strokeRect(X(q.x) + 0.5, Y(q.y) + 0.5, q.w * z, q.h * z);
+    }
+    ctx.restore();
+  },
+  roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); },
+
+  /* ---------- commit / history ---------- */
+  commit({ structure = false, geometry = false, fromPanel = false } = {}) {
+    const snap = JSON.stringify(this.d);
+    if (snap !== this.hist[this.hi]) {
+      this.hist = this.hist.slice(0, this.hi + 1); this.hist.push(snap);
+      if (this.hist.length > 80) this.hist.shift();
+      this.hi = this.hist.length - 1;
+    }
+    persistDesign();
+    if (!structure) this.syncSel();
+    this.render(); this.refreshLayers(); this.refreshVars(); this.refreshHistoryButtons();
+    if (!fromPanel) this.refreshPanel(); else this.refreshPanelNumbers();
+    this.refreshSelStatus();
+    $('#designMenuName').textContent = this.d.name;
+  },
+  live() { this.render(); persistDesign(); },                  // uncommitted preview while typing / sliding
+  restore(json) {
+    this.cancelGesture();
+    App.design = normaliseDesign(JSON.parse(json));
+    persistDesign();
+    ensureAssets(App.design).then(() => { this.layout(); this.rebuild(); this.refreshAll(); });
+  },
+  undo() { if (this.hi > 0) { this.hi--; this.restore(this.hist[this.hi]); } },
+  redo() { if (this.hi < this.hist.length - 1) { this.hi++; this.restore(this.hist[this.hi]); } },
+  refreshHistoryButtons() { $('#undoBtn').disabled = this.hi <= 0; $('#redoBtn').disabled = this.hi >= this.hist.length - 1; },
+  refreshAll() { this.refreshLayers(); this.refreshVars(); this.refreshPanel(); this.refreshLabelTab(); this.refreshHistoryButtons(); this.refreshSelStatus(); this.render(); },
+
+  /* ---------- selection operations ---------- */
+  deleteSel() {
+    if (!this.sel.length) return;
+    const ids = new Set(this.selEls().filter(e => !e.locked).map(e => e.id)); if (!ids.size) return;
+    this.d.elements = this.d.elements.filter(e => !ids.has(e.id)); this.sel = [];
+    this.rebuild(); this.commit({ structure: true });
+  },
+  duplicateSel() {
+    const els = this.selEls(); if (!els.length) return;
+    const g = this.dpmm, copies = els.map(e => Object.assign(clone(e), { id: uid(), name: this.uniqueName(e.name), x: e.x + g, y: e.y + g, locked: false }));
+    this.d.elements.push(...copies); this.sel = copies.map(c => c.id);
+    this.rebuild(); this.commit({ structure: true });
+  },
+  nudge(dx, dy) {
+    const els = this.selEls().filter(e => !e.locked); if (!els.length) return;
+    els.forEach(e => { e.x += dx; e.y += dy; }); this.commit({ geometry: true });
+  },
+  reorder(dir) {                                               // +1 = forward (towards the front)
+    const arr = this.d.elements, ids = new Set(this.sel); if (!ids.size) return;
+    const idx = arr.map((e, i) => ids.has(e.id) ? i : -1).filter(i => i >= 0);
+    if (dir > 0) for (const i of idx.reverse()) { if (i < arr.length - 1 && !ids.has(arr[i + 1].id)) [arr[i], arr[i + 1]] = [arr[i + 1], arr[i]]; }
+    else for (const i of idx) { if (i > 0 && !ids.has(arr[i - 1].id)) [arr[i], arr[i - 1]] = [arr[i - 1], arr[i]]; }
+    this.rebuild(); this.commit({ structure: true });
+  },
+  align(kind) {
+    const els = this.selEls().filter(e => !e.locked); if (!els.length) return;
+    const multi = els.length > 1, { W, H } = labelDots(this.d);
+    const bx0 = multi ? Math.min(...els.map(e => e.x)) : 0, by0 = multi ? Math.min(...els.map(e => e.y)) : 0;
+    const bx1 = multi ? Math.max(...els.map(e => e.x + e.w)) : W, by1 = multi ? Math.max(...els.map(e => e.y + e.h)) : H;
+    for (const e of els) {
+      if (kind === 'left') e.x = bx0; if (kind === 'right') e.x = bx1 - e.w; if (kind === 'hcentre') e.x = Math.round((bx0 + bx1 - e.w) / 2);
+      if (kind === 'top') e.y = by0; if (kind === 'bottom') e.y = by1 - e.h; if (kind === 'vcentre') e.y = Math.round((by0 + by1 - e.h) / 2);
+    }
+    if (kind === 'hdist' || kind === 'vdist') {
+      const h = kind === 'hdist', s = [...els].sort((a, b) => h ? a.x - b.x : a.y - b.y);
+      const span = h ? (s[s.length - 1].x + s[s.length - 1].w - s[0].x) : (s[s.length - 1].y + s[s.length - 1].h - s[0].y);
+      const total = s.reduce((a, e) => a + (h ? e.w : e.h), 0), gap = (span - total) / (s.length - 1);
+      let p = h ? s[0].x : s[0].y;
+      for (const e of s) { if (h) e.x = Math.round(p); else e.y = Math.round(p); p += (h ? e.w : e.h) + gap; }
+    }
+    this.commit({ geometry: true });
+  },
+  selectAll() { this.select(this.d.elements.filter(e => !e.hidden).map(e => e.id)); },
+
+  /* ---------- status ---------- */
+  showCursor(p) {
+    const z = this.z, g = this.dpmm;
+    const cx = $('.ruler-x .cursor'), cy = $('.ruler-y .cursor');
+    cx.classList.remove('hidden'); cy.classList.remove('hidden');
+    cx.style.left = p.x * z + 'px'; cy.style.top = p.y * z + 'px';
+    $('#cursorStatus').innerHTML = `Cursor <b>${(p.x / g).toFixed(2)}, ${(p.y / g).toFixed(2)} mm</b> · ${Math.round(p.x)}, ${Math.round(p.y)} dots`;
+  },
+  hideCursor() { $$('.ruler .cursor').forEach(c => c.classList.add('hidden')); $('#cursorStatus').textContent = 'Cursor —'; },
+  liveStatus(b) {
+    const dpi = this.d.stock.dpi;
+    $('#selStatus').innerHTML = `Moving · <b>${fmtMm(b.x, dpi)}, ${fmtMm(b.y, dpi)} mm</b> · ${fmtMm(b.w, dpi)} × ${fmtMm(b.h, dpi)} mm`;
+  },
+  refreshSelStatus() {
+    const els = this.selEls(), dpi = this.d.stock.dpi;
+    $('#selStatus').innerHTML = !els.length ? 'No selection' : els.length > 1 ? `Selected <b>${els.length} elements</b>`
+      : `Selected <b>${esc(els[0].name)}</b> · ${els[0].type} · ${fmtMm(els[0].w, dpi)} × ${fmtMm(els[0].h, dpi)} mm${els[0].locked ? ' · locked' : ''}`;
+    $('#snapStatus').innerHTML = `Snap <b>${this.snap ? 'on' : 'off'}</b> · arrows 1 dot · ⇧ 1 mm`;
+  }
+};
+
+/* ================= Editor panels, layers, menu, keyboard ================= */
+
+const ICON = { text: 'i-text', image: 'i-image', line: 'i-line', box: 'i-box' };
+const icon = (id, style = '') => `<svg class="icon"${style ? ` style="${style}"` : ''}><use href="#${id}"/></svg>`;
+const segBtns = (name, opts, cur) => opts.map(([v, lab, title]) => `<button type="button" data-seg="${name}" data-val="${v}" aria-pressed="${String(String(cur) === String(v))}"${title ? ` title="${title}"` : ''}>${lab}</button>`).join('');
+
+Object.assign(Editor, {
+  /* ---------- layers ---------- */
+  describe(el) {
+    const dpi = this.d.stock.dpi;
+    if (el.type === 'text') return `Text · ${el.font} ${(+el.sizePt).toFixed(1).replace(/\.0$/, '')} pt${el.weight >= 600 ? ' bold' : ''} · ${el.rot}°`;
+    if (el.type === 'image') return `Image · ${el.fileName || 'image'} · ${el.rot}°`;
+    if (el.type === 'line') return `Line · ${fmtMm(Math.max(el.w, el.h), dpi)} mm`;
+    return `Box · ${fmtMm(el.w, dpi)} × ${fmtMm(el.h, dpi)} mm${el.fill ? ' · filled' : ''}`;
+  },
+  refreshLayers() {
+    const ul = $('#layers'), { W, H } = labelDots(this.d), sel = new Set(this.sel);
+    if (!this.d.elements.length) { ul.innerHTML = '<li class="layers-empty">No elements yet — add one with the tools above.</li>'; return; }
+    ul.innerHTML = [...this.d.elements].reverse().map(el => {
+      const out = el.x < 0 || el.y < 0 || el.x + el.w > W || el.y + el.h > H;
+      return `<li class="layer${out ? ' outside' : ''}${el.hidden ? ' hidden-el' : ''}" role="option" draggable="true" aria-selected="${sel.has(el.id)}" data-id="${esc(el.id)}">
+        <span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span>
+        ${icon(ICON[el.type]).replace('class="icon"', 'class="icon type"')}
+        <span class="name"><b>${esc(el.name)}${el.type === 'text' && el.isVar ? ` <span class="chip chip-var">{${esc(el.varName)}}</span>` : ''}</b><small>${out ? '⚠ past the label edge · ' : ''}${esc(this.describe(el))}</small></span>
+        <button class="tgl" data-tgl="hidden" aria-pressed="${!el.hidden}" title="${el.hidden ? 'Hidden — click to show' : 'Visible'}">${icon('i-eye', 'width:14px;height:14px')}</button>
+        <button class="tgl" data-tgl="locked" aria-pressed="${el.locked}" title="${el.locked ? 'Locked — click to unlock' : 'Unlocked'}">${icon('i-lock', 'width:14px;height:14px')}</button>
+      </li>`;
+    }).join('');
+  },
+  refreshVars() {
+    const vars = designVars(this.d), fmt = { num2: 'number, 2 dp', num0: 'number, whole', text: 'text' };
+    $('#varList').innerHTML = (vars.length ? vars.map(v => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="chip chip-var">{${esc(v.name)}}</span><span class="muted" style="font-size:11.5px;text-align:right">${esc(v.label)} · ${fmt[v.format] || v.format}</span></div>`).join('')
+      : '') + `<div class="muted" style="font-size:11.5px;line-height:1.4">${vars.length ? 'Each variable becomes a column in Print.' : 'No variables yet.'} Make a text element variable in its properties.</div>`;
+  },
+
+  /* ---------- properties panel ---------- */
+  refreshPanel() {
+    const tab = $('#tab-element'), els = this.selEls();
+    if (!els.length) {
+      tab.innerHTML = `<div class="empty-state">Nothing selected.<br>Click an element on the label, or add one with the tools above.<br><span style="display:inline-block;margin-top:8px"><kbd>T</kbd> text · <kbd>I</kbd> image · <kbd>L</kbd> line · <kbd>B</kbd> box</span></div>`;
+    } else if (els.length > 1) {
+      tab.innerHTML = `<div class="prop-head"><span class="type-icon">${icon('i-select')}</span><b style="padding-left:4px">${els.length} elements</b></div>
+        <div class="panel-section"><h3>Align</h3><div class="stack">
+          <div class="seg subtle align-row" style="display:flex">${[['left', 'Left', 'i-al'], ['hcentre', 'Centre', 'i-ac'], ['right', 'Right', 'i-ar']].map(([k, t, i]) => `<button type="button" data-align="${k}" title="${t}">${icon(i)}</button>`).join('')}
+            <span style="width:8px"></span>${[['top', 'Top', 'i-al'], ['vcentre', 'Middle', 'i-ac'], ['bottom', 'Bottom', 'i-ar']].map(([k, t, i]) => `<button type="button" data-align="${k}" title="${t}">${icon(i, 'transform:rotate(90deg)')}</button>`).join('')}</div>
+          ${els.length >= 3 ? `<div style="display:flex;gap:8px"><button class="btn" data-align="hdist">Distribute across</button><button class="btn" data-align="vdist">Distribute along</button></div>` : ''}
+        </div></div>
+        <div class="panel-section"><div style="display:flex;gap:8px"><button class="btn" data-act="dup">${icon('i-plus')}Duplicate</button><button class="btn" data-act="del">${icon('i-x')}Delete</button></div></div>`;
+    } else {
+      const el = els[0];
+      tab.innerHTML = this.headHtml(el) + ({ text: this.textHtml, image: this.imageHtml, line: this.lineHtml, box: this.boxHtml }[el.type]).call(this, el)
+        + (el.locked ? '<div class="prop-footer">This layer is locked — unlock it in Layers to move or resize.</div>'
+          : el.type === 'text' && (el.rot === 90 || el.rot === 270) ? `<div class="prop-footer">Reads ${el.rot === 270 ? 'bottom → top' : 'top → bottom'} on the printed tag. Values snap to whole dots.</div>` : '');
+      this.refreshPanelNumbers();
+    }
+    // switch the right panel back to the Element tab when the selection changes
+    { $$('.panel-tabs button').forEach(x => x.setAttribute('aria-selected', String(x.dataset.tab === 'element'))); $$('.tabpanel').forEach(p => p.classList.toggle('active', p.id === 'tab-element')); }
+  },
+  headHtml(el) {
+    return `<div class="prop-head"><span class="type-icon">${icon(ICON[el.type])}</span><input type="text" data-prop="name" value="${esc(el.name)}" aria-label="Element name"><span class="kind">${el.type[0].toUpperCase() + el.type.slice(1)}</span></div>`;
+  },
+  posHtml(el, { rotation = true, extra = '' } = {}) {
+    const dpi = this.d.stock.dpi, step = (1 / dotsPerMm(dpi)).toFixed(3);
+    return `<div class="panel-section"><h3>Position <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">mm · ${dotsPerMm(dpi)} dots/mm</span></h3><div class="stack">
+      <div class="field-row c4">${['x', 'y', 'w', 'h'].map(k => `<div class="field"><label>${k.toUpperCase()}</label><input type="number" class="num" data-pos="${k}" step="${step}"${el.locked ? ' disabled' : ''}></div>`).join('')}</div>
+      <div class="prop-note num" data-dots></div>
+      <div class="field-row c2">
+        <div class="field"><label title="Fine placement against the printer's dot grid, in fractions of a dot">Sub-dot shift →</label><div class="unit-input"><input type="number" data-prop="fx" value="${+(el.fx || 0)}" step="0.125" min="-1" max="1"><span>dot</span></div></div>
+        <div class="field"><label title="Fine placement against the printer's dot grid, in fractions of a dot">Sub-dot shift ↓</label><div class="unit-input"><input type="number" data-prop="fy" value="${+(el.fy || 0)}" step="0.125" min="-1" max="1"><span>dot</span></div></div>
+      </div>
+      ${rotation ? `<div class="field-row c2" style="align-items:end">
+        <div class="field"><label>Rotation</label><div class="seg stretch subtle rot-seg" role="radiogroup" aria-label="Rotation">${segBtns('rot', [[0, '0°'], [90, '90°'], [180, '180°'], [270, '270°']], el.rot)}</div></div>
+        <div class="field"><label>Centre on label</label><div class="seg subtle align-row"><button type="button" data-align="hcentre" title="Centre across">${icon('i-ac')}</button><button type="button" data-align="vcentre" title="Centre along">${icon('i-ac', 'transform:rotate(90deg)')}</button></div></div>
+      </div>` : `<div class="field"><label>Centre on label</label><div class="seg subtle align-row" style="display:inline-flex"><button type="button" data-align="hcentre" title="Centre across">${icon('i-ac')}</button><button type="button" data-align="vcentre" title="Centre along">${icon('i-ac', 'transform:rotate(90deg)')}</button></div></div>`}
+      ${extra}</div></div>`;
+  },
+  textHtml(el) {
+    const fonts = FONT_LIST.includes(el.font) ? FONT_LIST : [el.font, ...FONT_LIST];
+    return `<div class="panel-section"><h3>Content</h3><div class="stack">
+        <div class="seg stretch subtle" role="radiogroup" aria-label="Content source">${segBtns('isVar', [['false', 'Fixed text'], ['true', 'Variable']], String(!!el.isVar))}</div>
+        ${el.isVar ? `
+        <div class="field-row c2">
+          <div class="field"><label>Variable</label><input type="text" data-prop="varName" value="${esc(el.varName)}" style="font-family:ui-monospace,Menlo,monospace" autocapitalize="characters" spellcheck="false"></div>
+          <div class="field"><label>Shown in Print as</label><input type="text" data-prop="varLabel" value="${esc(el.varLabel)}"></div>
+        </div>
+        <div class="field-row c2">
+          <div class="field"><label>Format</label><select data-prop="format">${[['num2', 'Number, 2 dp'], ['num0', 'Number, whole'], ['text', 'Text']].map(([v, l]) => `<option value="${v}"${el.format === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label>Sample value</label><input type="text" data-prop="sample" class="num" value="${esc(el.sample)}"></div>
+        </div>
+        <div class="field-row c2">
+          <div class="field"><label>Prefix</label><input type="text" data-prop="prefix" value="${esc(el.prefix)}" placeholder="e.g. $"></div>
+          <div class="field"><label>Suffix</label><input type="text" data-prop="suffix" value="${esc(el.suffix)}"></div>
+        </div>` : `
+        <div class="field"><label>Text</label><textarea class="fixed-text" data-prop="text" rows="1">${esc(el.text)}</textarea></div>`}
+        <label class="check"><input type="checkbox" data-prop="shrink"${el.shrink ? ' checked' : ''}> Shrink long ${el.isVar ? 'values' : 'text'} to fit the box</label>
+      </div></div>
+      <div class="panel-section"><h3>Font</h3><div class="stack">
+        <select data-prop="font" aria-label="Font family">${fonts.map(f => `<option${f === el.font ? ' selected' : ''}>${esc(f)}</option>`).join('')}</select>
+        <div class="field-row c2">
+          <div class="field"><label>Size</label><div class="unit-input"><input type="number" data-prop="sizePt" value="${+(+el.sizePt).toFixed(2)}" step="0.5" min="2"><span>pt</span></div></div>
+          <div class="field"><label>Weight</label><select data-prop="weight">${[[400, 'Regular'], [500, 'Medium'], [700, 'Bold']].map(([v, l]) => `<option value="${v}"${+el.weight === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+        </div>
+        <div class="field-row c2" style="align-items:end">
+          <div class="field"><label>Align in box</label><div class="seg subtle align-row" role="radiogroup" aria-label="Alignment">${segBtns('align', [['left', icon('i-al'), 'Start'], ['center', icon('i-ac'), 'Centre'], ['right', icon('i-ar'), 'End']], el.align)}</div></div>
+          <div class="field"><label>Threshold</label><div class="unit-input"><input type="number" data-prop="threshold" value="${+el.threshold}" step="0.5" min="1" max="99"><span>%</span></div></div>
+        </div>
+        <div class="field-row c2">
+          <div class="field"><label>Stretch along</label><div class="unit-input"><input type="number" data-prop="stretchX" value="${+((el.stretchX || 1) * 100).toFixed(1)}" step="0.5" min="20" max="400"><span>%</span></div></div>
+          <div class="field"><label>Stretch across</label><div class="unit-input"><input type="number" data-prop="stretchY" value="${+((el.stretchY || 1) * 100).toFixed(1)}" step="0.5" min="20" max="400"><span>%</span></div></div>
+        </div>
+      </div></div>` + this.posHtml(el);
+  },
+  imageHtml(el) {
+    const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+    return `<div class="panel-section"><h3>Source</h3><div class="stack">
+        <div style="display:flex;gap:10px;align-items:center">
+          <img class="thumb" src="${el.src}" alt="">
+          <div style="min-width:0;flex:1"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(el.fileName || 'image')}</div><div class="muted num" style="font-size:11.5px">${el.natW} × ${el.natH} px</div></div>
+          <button class="btn" data-act="replace">Replace…</button>
+        </div></div></div>
+      <div class="panel-section"><h3>Black &amp; white <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">live on canvas</span></h3><div class="stack">
+        <div class="field"><label>Threshold</label><div class="range-row"><input type="range" data-prop="threshold" min="1" max="99" value="${+el.threshold}"><div class="unit-input"><input type="number" data-prop="threshold" min="1" max="99" value="${+el.threshold}"><span>%</span></div></div></div>
+        <label class="check"><input type="checkbox" data-prop="invert"${el.invert ? ' checked' : ''}> Invert</label>
+      </div></div>
+      <div class="panel-section"><h3>Auto-fit</h3><div class="stack">
+        <div class="field-row c2">
+          <div class="field"><label>Fit into</label><select data-fit="area">${[['whole', 'Whole label'], ['left', 'Left half'], ['right', 'Right half'], ['top', 'Top half'], ['bottom', 'Bottom half'], ['box', 'Its current box']].map(([v, l]) => `<option value="${v}"${a.area === v ? ' selected' : ''}>${l}</option>`).join('')}</select></div>
+          <div class="field"><label>Margin</label><div class="unit-input"><input type="number" data-fit="margin" value="${+a.margin}" step="0.5" min="0"><span>mm</span></div></div>
+        </div>
+        <label class="check"><input type="checkbox" data-fit="trim"${a.trim ? ' checked' : ''}> Trim white edges first</label>
+        <label class="check"><input type="checkbox" data-fit="rotate"${a.rotate ? ' checked' : ''}> Rotate 90° if it fits larger</label>
+        <button class="btn" data-act="autofit" style="align-self:flex-start"${el.locked ? ' disabled' : ''}>${icon('i-fit')}Auto-fit</button>
+        <div class="muted" style="font-size:11.5px;line-height:1.45">Scales to the largest whole-dot size that fits the area, then centres it. Undoable.</div>
+      </div></div>` + this.posHtml(el, { extra: `<label class="check"><input type="checkbox" data-prop="keepAspect"${el.keepAspect ? ' checked' : ''}> Keep aspect when typing W or H</label>` });
+  },
+  lineHtml(el) {
+    const horiz = el.w >= el.h, dpi = this.d.stock.dpi;
+    return `<div class="panel-section"><h3>Line</h3><div class="stack">
+        <div class="seg stretch subtle" role="radiogroup" aria-label="Direction">${segBtns('lineDir', [['h', 'Across'], ['v', 'Along']], horiz ? 'h' : 'v')}</div>
+        <div class="field-row c2">
+          <div class="field"><label>Thickness</label><div class="unit-input"><input type="number" data-prop="thickness" value="${Math.min(el.w, el.h)}" step="1" min="1"><span>dots</span></div></div>
+          <div class="field"><label>&nbsp;</label><div class="muted num" style="font-size:11.5px;padding-top:6px">${fmtMm(Math.min(el.w, el.h), dpi)} mm</div></div>
+        </div></div></div>` + this.posHtml(el, { rotation: false });
+  },
+  boxHtml(el) {
+    return `<div class="panel-section"><h3>Box</h3><div class="stack">
+        <div class="field-row c2">
+          <div class="field"><label>Border</label><div class="unit-input"><input type="number" data-prop="stroke" value="${+el.stroke}" step="1" min="1"><span>dots</span></div></div>
+          <label class="check" style="align-self:end;height:28px"><input type="checkbox" data-prop="fill"${el.fill ? ' checked' : ''}> Filled</label>
+        </div></div></div>` + this.posHtml(el, { rotation: false });
+  },
+  refreshPanelNumbers() {
+    const el = this.selEls().length === 1 && this.selEls()[0]; if (!el) return;
+    const dpi = this.d.stock.dpi, tab = $('#tab-element');
+    $$('[data-pos]', tab).forEach(i => { if (document.activeElement !== i) i.value = fmtMm(el[i.dataset.pos], dpi); });
+    const n = $('[data-dots]', tab); if (n) n.textContent = `${el.x}, ${el.y} · ${el.w} × ${el.h} dots`;
+    $$('[data-seg=rot]', tab).forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.val === el.rot)));
+  },
+
+  // panel edits → model
+  setProp(el, prop, raw, final) {
+    const dpi = this.d.stock.dpi;
+    const keepCentreAcross = () => {                           // after a font change, fit the box to the new line height
+      const { asc, desc } = fontMetrics(el, dpi), A = Math.max(1, Math.round(asc + desc)), side = el.rot === 90 || el.rot === 270;
+      if (side) { const c = el.x + el.w / 2; el.w = A; el.x = Math.round(c - A / 2); } else { const c = el.y + el.h / 2; el.h = A; el.y = Math.round(c - A / 2); }
+    };
+    switch (prop) {
+      case 'name': el.name = raw.trim() || el.name; break;
+      case 'varName': {
+        const nv = raw.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '') || el.varName;
+        if (final) { const old = el.varName; this.d.elements.forEach(e => { if (e.type === 'text' && e.isVar && e.varName === old) e.varName = nv; }); }
+        break;
+      }
+      case 'shrink': case 'invert': case 'keepAspect': case 'fill': el[prop] = !!raw; break;
+      case 'sizePt': { const v = parseFloat(raw); if (v > 0) { el.sizePt = v; if (final) keepCentreAcross(); } break; }
+      case 'font': case 'weight': el[prop] = prop === 'weight' ? +raw : raw; if (final) keepCentreAcross(); break;
+      case 'threshold': { const v = Math.max(1, Math.min(99, parseFloat(raw) || 50)); el.threshold = v; $$('[data-prop=threshold]').forEach(i => { if (i !== document.activeElement) i.value = v; }); break; }
+      case 'fx': case 'fy': { const v = parseFloat(raw); el[prop] = isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0; break; }
+      case 'stretchX': case 'stretchY': { const v = parseFloat(raw); if (v >= 20 && v <= 400) el[prop] = v / 100; break; }
+      case 'stroke': el.stroke = Math.max(1, parseInt(raw, 10) || 1); break;
+      case 'thickness': { const t = Math.max(1, parseInt(raw, 10) || 1); if (el.w >= el.h) el.h = t; else el.w = t; break; }
+      default: el[prop] = raw;
+    }
+  },
+  setPos(el, k, mm) {
+    const v = Math.round((parseFloat(mm) || 0) * this.dpmm);
+    if (k === 'w' || k === 'h') {
+      const nv = Math.max(1, v);
+      if (el.type === 'image' && el.keepAspect) { const r = el.h / el.w; if (k === 'w') { el.w = nv; el.h = Math.max(1, Math.round(nv * r)); } else { el.h = nv; el.w = Math.max(1, Math.round(nv / r)); } }
+      else el[k] = nv;
+    } else el[k] = v;
+  },
+  setRotation(el, rot) {
+    if (el.rot === rot) return;
+    const wasSide = el.rot === 90 || el.rot === 270, side = rot === 90 || rot === 270;
+    if (wasSide !== side) { const cx = el.x + el.w / 2, cy = el.y + el.h / 2; [el.w, el.h] = [el.h, el.w]; el.x = Math.round(cx - el.w / 2); el.y = Math.round(cy - el.h / 2); }
+    el.rot = rot;
+  },
+
+  wirePanel() {
+    const tab = $('#tab-element');
+    const current = () => this.selEls().length === 1 ? this.selEls()[0] : null;
+    tab.addEventListener('input', e => {
+      const t = e.target, el = current(); if (!el) return;
+      if (t.dataset.prop && t.type !== 'checkbox' && t.tagName !== 'SELECT') {
+        if (t.dataset.prop === 'varName') return;                // renamed on commit, so shared variables follow
+        this.setProp(el, t.dataset.prop, t.value, false); this.live();
+      }
+      if (t.dataset.pos) { this.setPos(el, t.dataset.pos, t.value); this.syncSel(); this.live(); }
+    });
+    tab.addEventListener('change', e => {
+      const t = e.target, el = current();
+      if (t.dataset.fit) { const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true }); a[t.dataset.fit] = t.type === 'checkbox' ? t.checked : t.dataset.fit === 'margin' ? (parseFloat(t.value) || 0) : t.value; store.set('lp.fit', a); return; }
+      if (!el) return;
+      if (t.dataset.prop) {
+        this.setProp(el, t.dataset.prop, t.type === 'checkbox' ? t.checked : t.value, true);
+        const rebuildPanel = ['font', 'weight', 'sizePt', 'varName', 'format'].includes(t.dataset.prop);
+        this.commit({ fromPanel: !rebuildPanel });
+      }
+      if (t.dataset.pos) { this.setPos(el, t.dataset.pos, t.value); this.commit({ fromPanel: true }); }
+    });
+    tab.addEventListener('click', async e => {
+      const b = e.target.closest('button'); if (!b) return;
+      const el = current();
+      if (b.dataset.align) { this.align(b.dataset.align); return; }
+      if (b.dataset.act === 'dup') return this.duplicateSel();
+      if (b.dataset.act === 'del') return this.deleteSel();
+      if (!el) return;
+      if (b.dataset.seg) {
+        const v = b.dataset.val;
+        if (b.dataset.seg === 'rot') { if (el.locked) return; this.setRotation(el, +v); }
+        if (b.dataset.seg === 'align') el.align = v;
+        if (b.dataset.seg === 'isVar') {
+          el.isVar = v === 'true';
+          if (el.isVar && (!el.varName || el.varName === 'VALUE' && designVars(this.d).some(x => x.name === 'VALUE'))) {
+            const base = (el.name || 'FIELD').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'FIELD';
+            const used = new Set(designVars(this.d).map(x => x.name)); let n = base, i = 2; while (used.has(n)) n = `${base}_${i++}`;
+            el.varName = n; el.varLabel = el.varLabel && el.varLabel !== 'Value' ? el.varLabel : el.name; if (!el.sample) el.sample = el.text || '';
+          }
+        }
+        if (b.dataset.seg === 'lineDir') {
+          const horiz = el.w >= el.h;
+          if ((v === 'h') !== horiz) { const cx = el.x + el.w / 2, cy = el.y + el.h / 2; [el.w, el.h] = [el.h, el.w]; el.x = Math.round(cx - el.w / 2); el.y = Math.round(cy - el.h / 2); }
+        }
+        this.commit(); return;
+      }
+      if (b.dataset.act === 'replace') { this.pendingImage = el.id; const f = $('#imageFile'); f.value = ''; f.click(); return; }
+      if (b.dataset.act === 'autofit') {
+        const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+        await this.autoFit(el, { area: a.area, marginMm: a.margin, trim: a.trim, rotate: a.rotate, rect: a.area === 'box' ? [el.x, el.y, el.w, el.h] : null });
+        this.commit();
+      }
+    });
+    tab.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') e.target.blur(); });
+  },
+
+  /* ---------- Label tab ---------- */
+  // A design's size is the printable area. It can be linked to a stock preset (pitch/offset live on the preset)
+  // or be a custom size. Editing width/length unlinks it unless the new size matches a preset.
+  currentPreset() { const st = this.d.stock, p = st.presetId && Stocks.get(st.presetId); return p && Math.abs(p.wMm - st.wMm) < 0.01 && Math.abs(p.lMm - st.lMm) < 0.01 ? p : null; },
+  refreshLabelTab() {
+    const d = this.d, { W, H } = labelDots(d), p = this.currentPreset();
+    $('#stockPreset').innerHTML = Stocks.list().map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${+st.wMm} × ${+st.lMm} mm</option>`).join('') + '<option value="">Custom size (not a preset)</option>';
+    $('#stockPreset').value = p ? p.id : '';
+    $('#labelW').value = +d.stock.wMm; $('#labelL').value = +d.stock.lMm;
+    $('#stockPitch').value = p ? (p.pitchMm || '') : ''; $('#stockOffset').value = p ? (+p.offsetMm || 0) : '';
+    $('#stockPitch').disabled = $('#stockOffset').disabled = !p;
+    $('#presetDelete').disabled = !p || Stocks.list().length <= 1;
+    $('#presetNote').textContent = p
+      ? (p.pitchMm > p.lMm ? `Tags are ${+p.pitchMm} mm gap to gap; ${+p.lMm} mm is printable and the rest is tail. Changing pitch or start updates the preset for every design that uses it.` : 'Changing pitch or start updates the preset for every design that uses it.')
+      : 'Custom size. Save it as a preset to record the tag pitch and where printing starts, and to choose it as the loaded stock.';
+    $('#dpi').value = String(d.stock.dpi); $('#feed').value = d.stock.feed;
+    $('#designName').value = d.name; $('#designFileName').textContent = fileNameFor(d);
+    $('#labelDots').textContent = `${W} × ${H} dots at ${d.stock.dpi} dpi`;
+  },
+  wireLabelTab() {
+    const relayout = () => { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); };
+    const setSize = (w, l) => { const st = this.d.stock; st.wMm = w; st.lMm = l; const m = Stocks.match(w, l); st.presetId = m ? m.id : null; relayout(); };
+    $('#stockPreset').addEventListener('change', e => {
+      const p = Stocks.get(e.target.value);
+      if (!p) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); this.refreshLabelTab(); return; }
+      this.d.stock.presetId = p.id; this.d.stock.wMm = p.wMm; this.d.stock.lMm = p.lMm; relayout();
+    });
+    $('#labelW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(v, this.d.stock.lMm); });
+    $('#labelL').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(this.d.stock.wMm, v); });
+    const presetField = (id, key) => $(id).addEventListener('change', e => {
+      const p = this.currentPreset(); if (!p) return;
+      const v = parseFloat(e.target.value) || 0;
+      p[key] = key === 'offsetMm' ? Math.max(-2, Math.min(20, v)) : Math.max(0, v); Stocks.save(p);
+      syncSettingInputs(); this.refreshLabelTab();
+    });
+    presetField('#stockPitch', 'pitchMm'); presetField('#stockOffset', 'offsetMm');
+    $('#presetSaveNew').addEventListener('click', () => {
+      const st = this.d.stock, name = prompt(`Name for a ${+st.wMm} × ${+st.lMm} mm stock preset:`, 'New stock'); if (!name) return;
+      const pitch = parseFloat(prompt('Tag pitch, gap to gap including any tail (mm). Leave blank if the whole tag is printable:', '') || '') || 0;
+      const p = { id: 's-' + uid(), name: name.trim(), wMm: st.wMm, lMm: st.lMm, pitchMm: pitch > st.lMm ? pitch : 0, offsetMm: 0 };
+      Stocks.save(p); st.presetId = p.id; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
+    });
+    $('#presetDelete').addEventListener('click', () => {
+      const p = this.currentPreset(); if (!p) return;
+      if (!confirm(`Delete the stock preset “${p.name}”? Designs using it keep their size.`)) return;
+      Stocks.remove(p.id); this.d.stock.presetId = null; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
+    });
+    $('#dpi').addEventListener('change', e => {
+      const nd = +e.target.value, k = dotsPerMm(nd) / dotsPerMm(this.d.stock.dpi);
+      this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -1e6, Math.round(el[p] * k))));
+      this.d.stock.dpi = nd; relayout();
+    });
+    $('#feed').addEventListener('change', e => { this.d.stock.feed = e.target.value; this.commit({ fromPanel: true }); });
+    $('#designName').addEventListener('change', e => { this.d.name = e.target.value.trim() || this.d.name; this.commit({ fromPanel: true }); this.refreshLabelTab(); });
+  },
+
+  /* ---------- design menu ---------- */
+  renderMenu() {
+    const list = Designs.list();
+    $('#designMenuList').innerHTML = `
+      <button role="menuitem" data-m="new">New design…</button>
+      <button role="menuitem" data-m="open">Open… <span class="kbd">⌘O</span></button>
+      <button role="menuitem" data-m="save">Save <span class="kbd">⌘S</span></button>
+      <button role="menuitem" data-m="dup">Duplicate…</button>
+      <button role="menuitem" data-m="rename">Rename…</button>
+      <div class="menu-sep"></div>
+      <div class="menu-head">Recent</div>
+      ${list.map(r => `<button role="menuitem" data-m="recent" data-id="${esc(r.id)}"><span class="check-slot">${r.id === this.d.id ? icon('i-check', 'width:12px') : ''}</span>${esc(r.name)}</button>`).join('')}
+      ${list.length > 1 ? `<div class="menu-sep"></div><button role="menuitem" data-m="forget" class="danger">Remove “${esc(this.d.name)}” from recent</button>` : ''}`;
+  },
+  async menuAction(m, id) {
+    const d = this.d;
+    if (m === 'new') {
+      const name = prompt('Name for the new design:', 'New label'); if (!name) return;
+      const nd = normaliseDesign({ name: name.trim(), stock: clone(d.stock), elements: [] });
+      Designs.save(nd, { fileSaved: false }); await openDesign(nd.id);
+    }
+    if (m === 'open') openDesignFile();
+    if (m === 'save') downloadDesign();
+    if (m === 'dup') {
+      const name = prompt('Name for the copy:', d.name + ' copy'); if (!name) return;
+      const nd = clone(d); nd.id = 'd-' + uid(); nd.name = name.trim();
+      Designs.save(nd, { fileSaved: false }); await openDesign(nd.id);
+    }
+    if (m === 'rename') { const name = prompt('Rename design:', d.name); if (!name) return; d.name = name.trim(); this.commit({ fromPanel: true }); this.refreshLabelTab(); }
+    if (m === 'recent' && id !== d.id) await openDesign(id);
+    if (m === 'forget') {
+      if (!confirm(`Remove “${d.name}” from this browser's recent designs? A saved .json file isn't affected.`)) return;
+      Designs.remove(d.id); await openDesign(Designs.list()[0].id);
+    }
+  },
+
+  /* ---------- toolbar, layers, keyboard ---------- */
+  wireChrome() {
+    this.wirePanel(); this.wireLabelTab();
+    $$('#tools .tool').forEach(b => b.addEventListener('click', () => this.setTool(b.dataset.tool)));
+    const toggle = (id, key, fn) => $('#' + id).addEventListener('click', () => { this[key] = !this[key]; store.set('lp.' + ({ grid: 'grid', snap: 'snap', oneBit: '1bit' })[key], this[key]); $('#' + id).setAttribute('aria-pressed', String(this[key])); fn && fn(); this.refreshSelStatus(); });
+    toggle('toggleGrid', 'grid', () => $('#gridOverlay').classList.toggle('hidden', !this.grid));
+    toggle('toggleSnap', 'snap');
+    toggle('toggle1bit', 'oneBit', () => this.render());
+    $('#toggleGrid').setAttribute('aria-pressed', String(this.grid)); $('#toggleSnap').setAttribute('aria-pressed', String(this.snap)); $('#toggle1bit').setAttribute('aria-pressed', String(this.oneBit));
+    $('#zoomIn').addEventListener('click', () => this.setZoom(this.z + 1));
+    $('#zoomOut').addEventListener('click', () => this.setZoom(this.z - 1));
+    $('#undoBtn').addEventListener('click', () => this.undo());
+    $('#redoBtn').addEventListener('click', () => this.redo());
+    $('#saveBtn').addEventListener('click', () => downloadDesign());
+    $('#layerFwd').addEventListener('click', () => this.reorder(1));
+    $('#layerBack').addEventListener('click', () => this.reorder(-1));
+    $('#layerDup').addEventListener('click', () => this.duplicateSel());
+    $('#layerDel').addEventListener('click', () => this.deleteSel());
+
+    // right-panel tabs
+    $$('.panel-tabs button').forEach(b => b.addEventListener('click', () => {
+      $$('.panel-tabs button').forEach(x => x.setAttribute('aria-selected', String(x === b)));
+      $$('.tabpanel').forEach(p => p.classList.toggle('active', p.id === 'tab-' + b.dataset.tab));
+      if (b.dataset.tab === 'label') this.refreshLabelTab();
+    }));
+
+    // design menu
+    const menuBtn = $('#designMenuBtn'), menu = $('#designMenuList');
+    menuBtn.addEventListener('click', e => { e.stopPropagation(); this.renderMenu(); const hidden = menu.classList.toggle('hidden'); menuBtn.setAttribute('aria-expanded', String(!hidden)); });
+    menu.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; menu.classList.add('hidden'); this.menuAction(b.dataset.m, b.dataset.id); });
+    document.addEventListener('click', () => { menu.classList.add('hidden'); menuBtn.setAttribute('aria-expanded', 'false'); });
+
+    // layers: select, toggles, drag to reorder
+    const ul = $('#layers');
+    ul.addEventListener('click', e => {
+      const li = e.target.closest('.layer'); if (!li) return;
+      const el = this.el(li.dataset.id); if (!el) return;
+      const t = e.target.closest('.tgl');
+      if (t) { el[t.dataset.tgl] = !el[t.dataset.tgl]; if (el.hidden) this.sel = this.sel.filter(i => i !== el.id); this.syncSel(); this.commit({ fromPanel: false }); return; }
+      if (el.hidden) return;
+      if (e.shiftKey || e.metaKey) this.select(this.sel.includes(el.id) ? this.sel.filter(i => i !== el.id) : [...this.sel, el.id]);
+      else this.select([el.id]);
+    });
+    let dragId = null;
+    ul.addEventListener('dragstart', e => { const li = e.target.closest('.layer'); if (!li) return; dragId = li.dataset.id; li.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', dragId); } catch {} });
+    ul.addEventListener('dragend', () => { dragId = null; $$('.layer', ul).forEach(l => l.classList.remove('dragging', 'drop-before', 'drop-after')); });
+    ul.addEventListener('dragover', e => {
+      const li = e.target.closest('.layer'); if (!li || !dragId) return; e.preventDefault();
+      const r = li.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;
+      $$('.layer', ul).forEach(l => l.classList.remove('drop-before', 'drop-after')); li.classList.add(before ? 'drop-before' : 'drop-after');
+    });
+    ul.addEventListener('drop', e => {
+      const li = e.target.closest('.layer'); if (!li || !dragId || li.dataset.id === dragId) return; e.preventDefault();
+      const r = li.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;   // "before" in the list = in front
+      const arr = this.d.elements, from = arr.findIndex(x => x.id === dragId), [moved] = arr.splice(from, 1);
+      let to = arr.findIndex(x => x.id === li.dataset.id); if (before) to += 1;
+      arr.splice(to, 0, moved); this.rebuild(); this.commit({ structure: true });
+    });
+
+    // image files (new element or replace)
+    $('#imageFile').addEventListener('change', async e => {
+      const file = e.target.files && e.target.files[0]; if (!file) return;
+      try {
+        const info = await this.loadImageFile(file);
+        const target = this.pendingImage && this.pendingImage !== 'new' ? this.el(this.pendingImage) : null;
+        if (target) {
+          const box = [target.x, target.y, target.w, target.h];
+          Object.assign(target, info); await this.autoFit(target, { rect: box, marginMm: 0, trim: true, rotate: true });
+        } else {
+          const el = { id: uid(), type: 'image', name: this.uniqueName('Image'), x: 0, y: 0, w: 1, h: 1, rot: 0, hidden: false, locked: false, threshold: 50, invert: false, keepAspect: true, ...info };
+          const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+          await this.autoFit(el, { area: a.area === 'box' ? 'whole' : a.area, marginMm: a.margin, trim: true, rotate: a.rotate });
+          this.d.elements.push(el); this.sel = [el.id]; this.rebuild();
+        }
+        this.commit({ structure: true });
+      } catch (err) { alert(`Couldn't use that image: ${err.message}`); }
+      this.pendingImage = null;
+    });
+
+    // keyboard
+    document.addEventListener('keydown', e => {
+      const mod = e.metaKey || e.ctrlKey, k = e.key;
+      if (mod && k.toLowerCase() === 's') { e.preventDefault(); downloadDesign(); return; }
+      if (mod && k.toLowerCase() === 'o') { e.preventDefault(); openDesignFile(); return; }
+      if (App.view !== 'editor') return;
+      if (k === 'Escape' && this.cancelGesture()) { e.preventDefault(); return; }   // put back what was being dragged
+      const tag = (e.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable) return;
+      if (mod && k.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? this.redo() : this.undo(); return; }
+      if (mod && k.toLowerCase() === 'y') { e.preventDefault(); this.redo(); return; }
+      if (mod && k.toLowerCase() === 'd') { e.preventDefault(); this.duplicateSel(); return; }
+      if (mod && k.toLowerCase() === 'a') { e.preventDefault(); this.selectAll(); return; }
+      if (mod && k === ']') { e.preventDefault(); this.reorder(1); return; }
+      if (mod && k === '[') { e.preventDefault(); this.reorder(-1); return; }
+      if (mod && (k === '=' || k === '+')) { e.preventDefault(); this.setZoom(this.z + 1); return; }
+      if (mod && k === '-') { e.preventDefault(); this.setZoom(this.z - 1); return; }
+      if (mod && k === '0') { e.preventDefault(); this.fitZoom(); this.layout(); this.render(); return; }
+      if (mod) return;
+      if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); this.deleteSel(); return; }
+      if (k === 'Escape') { this.setTool('select'); this.select([]); return; }
+      if (k.startsWith('Arrow')) {
+        e.preventDefault();
+        const s = e.shiftKey ? this.dpmm : e.altKey ? 10 : 1;
+        this.nudge(k === 'ArrowLeft' ? -s : k === 'ArrowRight' ? s : 0, k === 'ArrowUp' ? -s : k === 'ArrowDown' ? s : 0); return;
+      }
+      const tools = { v: 'select', t: 'text', i: 'image', l: 'line', b: 'box' };
+      if (tools[k.toLowerCase()]) { this.setTool(tools[k.toLowerCase()]); return; }
+      if (k.toLowerCase() === 'g') $('#toggleGrid').click();
+      if (k.toLowerCase() === 's') $('#toggleSnap').click();
+      if (k.toLowerCase() === 'p') $('#toggle1bit').click();
+    });
+    // browser zoom or a move to another screen changes devicePixelRatio: size the editing canvas again
+    window.addEventListener('resize', () => { if (App.view === 'editor' && this.d && (window.devicePixelRatio || 1) !== this.dpr) { this.layout(); this.render(); } });
+  }
+});
+
+/* ================= Boot ================= */
+(function boot() {
+  Editor.init();
+  syncSettingInputs();
+  const kitReady = Kit.init({ slug: 'designer' });   // the bridge's navigation, and the printer's reading
+  // with no design yet, wait for the reading so the starter design has the printer's label size
+  (Designs.list().length ? Promise.resolve() : kitReady).then(() => {
+    seedDesigns();
+    const cur = store.get('lp.current', null);
+    return openDesign(cur && Designs.load(cur) ? cur : Designs.list()[0].id);
+  }).then(() => {
+    const v = store.get('lp.view', 'print');
+    setView(v === 'editor' && window.innerWidth >= 1024 ? 'editor' : 'print');
+  });
+})();
+
+</script>
 </body>
 </html>
