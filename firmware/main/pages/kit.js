@@ -17,6 +17,13 @@ const STOCK_COLL = 'stocks';
 const STOCK_ITEM = 'all';
 const STORE_ID_MAX = 32;          /* store_name.h */
 const STORE_NAME_MAX = 16;
+const STOCK_NAME_MAX = 80;        /* a preset's name, in characters */
+const STOCK_MM_MAX = 1500;        /* a preset's width, length or pitch, in mm */
+const STOCK_OFFSET_MIN_MM = -2;   /* where the printable area starts, from the top of the tag */
+const STOCK_OFFSET_MAX_MM = 20;
+const DARKNESS_MIN = 0, DARKNESS_MAX = 30;        /* ~SD */
+const SPEED_MIN = 2, SPEED_MAX = 14;              /* ^PR; the pages hold presets to the printer's own range */
+const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 
 /* A number from an integer or a plain decimal integer string (form fields); NaN for anything else ('9.5', '0x10', '1e1'). */
 function toNum(v) {
@@ -36,6 +43,39 @@ function hasOverride(k, v) {
   return typeof v === 'string' && v !== '';
 }
 
+/* A key the object holds itself: nothing is read through a prototype. */
+function own(o, k) {
+  return o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+}
+
+/*
+ * A stock preset as stored, rebuilt from known keys in a new object: { id, name, wMm, lMm, pitchMm, offsetMm,
+ * settings: { darkness, speed, method, tracking } }. A size is a positive number of mm up to STOCK_MM_MAX, else null;
+ * the offset a number from STOCK_OFFSET_MIN_MM to STOCK_OFFSET_MAX_MM, else 0; a setting in its range (settingsZpl's
+ * rule), else null, the printer's own. null when there is no usable id: the store's id rule, not a reserved key.
+ */
+function cleanStock(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = own(raw, 'id');
+  if (typeof id !== 'string' || id === '' || !storeNameOk('stocks', id) || RESERVED_KEYS.indexOf(id) >= 0) return null;
+  const mm = function (v) { return typeof v === 'number' && isFinite(v) && v > 0 && v <= STOCK_MM_MAX ? v : null; };
+  const off = own(raw, 'offsetMm'), name = own(raw, 'name');
+  const s = own(raw, 'settings') || {};
+  const dark = toNum(own(s, 'darkness')), speed = toNum(own(s, 'speed')), method = own(s, 'method'), tracking = own(s, 'tracking');
+  return {
+    id: id,
+    name: (typeof name === 'string' && name.trim() ? name : id).slice(0, STOCK_NAME_MAX),
+    wMm: mm(own(raw, 'wMm')), lMm: mm(own(raw, 'lMm')), pitchMm: mm(own(raw, 'pitchMm')),
+    offsetMm: typeof off === 'number' && isFinite(off) && off >= STOCK_OFFSET_MIN_MM && off <= STOCK_OFFSET_MAX_MM ? off : 0,
+    settings: {
+      darkness: inRange(dark, DARKNESS_MIN, DARKNESS_MAX) ? dark : null,
+      speed: inRange(speed, SPEED_MIN, SPEED_MAX) ? speed : null,
+      method: method === 'D' || method === 'T' ? method : null,
+      tracking: tracking === 'Y' || tracking === 'M' || tracking === 'N' ? tracking : null
+    }
+  };
+}
+
 /* ZPL for the print settings. Darkness is a tilde command and goes before ^XA. Nothing is saved in the printer. */
 function settingsZpl(settings, override) {
   const s = Object.assign({}, settings || {});
@@ -46,11 +86,11 @@ function settingsZpl(settings, override) {
   const dark = toNum(s.darkness);
   const speed = toNum(s.speed);
   let out = '';
-  if (inRange(dark, 0, 30)) out += '~SD' + (dark < 10 ? '0' : '') + dark;
+  if (inRange(dark, DARKNESS_MIN, DARKNESS_MAX)) out += '~SD' + (dark < 10 ? '0' : '') + dark;
   let inner = '';
   if (s.method === 'D' || s.method === 'T') inner += '^MT' + s.method;
   if (s.tracking === 'Y' || s.tracking === 'M' || s.tracking === 'N') inner += '^MN' + s.tracking;
-  if (inRange(speed, 2, 14)) inner += '^PR' + speed;
+  if (inRange(speed, SPEED_MIN, SPEED_MAX)) inner += '^PR' + speed;
   return inner ? out + '^XA' + inner + '^XZ' : out;
 }
 
@@ -390,18 +430,29 @@ function createKit(env) {
     return Kit.store.put(STOCK_COLL, STOCK_ITEM, arr).then(function () { stockCache = arr; });
   }
 
+  /* Presets are read through cleanStock(): an unusable one, or a second with the same id, is dropped. */
   Kit.stocks = {
     list: function () {
       if (notReady()) return Promise.resolve([]);
       return Kit.store.get(STOCK_COLL, STOCK_ITEM).then(function (v) {
-        stockCache = Array.isArray(v) ? v.filter(function (x) { return x && typeof x === 'object'; }) : [];
-        return stockCache;
+        const seen = {};
+        stockCache = (Array.isArray(v) ? v : []).map(cleanStock).filter(function (x) {
+          if (!x || seen['=' + x.id]) return false;
+          seen['=' + x.id] = true;
+          return true;
+        });
+        return stockCache.slice();
       });
     },
+    /* The presets as last read or written, without asking the bridge. */
+    cached: function () { return stockCache.slice(); },
+    /* Read, put in by id (a new id from the name when it has none), written; resolves the preset as stored. */
     save: function (s) {
       return Kit.stocks.list().then(function (all) {
-        const p = Object.assign({}, s);
-        if (!p.id) p.id = makeStockId(p.name, all.map(function (x) { return x.id; }));
+        const p = cleanStock(Object.assign({}, s, {
+          id: s && s.id ? s.id : makeStockId(s && s.name, all.map(function (x) { return x.id; }))
+        }));
+        if (!p) throw new Error('That is not a stock preset the bridge can keep.');
         const i = all.findIndex(function (x) { return x.id === p.id; });
         const next = all.slice();
         if (i >= 0) next[i] = p; else next.push(p);
@@ -486,7 +537,7 @@ function createKit(env) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock,
+  module.exports = { createKit, settingsZpl, cleanStock, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, STOCK_NAME_MAX,
     STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS, KIT_PRINT_MS, KIT_PRINT_KB_MS, KIT_PRINT_MAX_MS, printLimitMs };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {

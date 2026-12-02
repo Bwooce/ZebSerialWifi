@@ -372,6 +372,11 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
 .dl-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
 .dl-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 .dl-table .dl-name { font-weight: 500; word-break: break-word; }
+.send-line { font-size: 12px; line-height: 1.4; color: var(--muted); margin: -4px 0 10px; }
+.pe-card { width: min(460px, 100%); }
+.pe-card .stack { gap: 10px; }
+.pe-why { color: var(--err); font-size: 12.5px; line-height: 1.4; }
+.pe-why:empty { display: none; }
 .dl-table .dl-act { text-align: right; white-space: nowrap; }
 .printer-facts { font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
 .printer-facts b { display: inline-block; min-width: 84px; font-weight: 500; color: var(--ink); }
@@ -454,6 +459,7 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
       </div>
       <div class="summary"><span class="muted" id="sumRows"></span><strong class="num" id="sumLabels"></strong></div>
       <div class="stock-line" id="stockLine">Reading the bridge…</div>
+      <div class="send-line" id="sendLine"></div>
       <button class="btn btn-primary btn-lg" id="printBtn" disabled>Print</button>
       <div class="status hidden" id="status"></div>
 
@@ -563,12 +569,9 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
             <div class="field"><label for="labelL">Printable length</label><div class="unit-input"><input type="number" id="labelL" step="0.5" min="5"><span>mm</span></div></div>
           </div>
           <div class="muted num" style="font-size:11px;margin-top:-4px" id="labelDots"></div>
-          <div class="field-row c2" id="presetExtra">
-            <div class="field"><label for="stockPitch" title="Gap to gap, including any tail the printer feeds but can't print on">Tag pitch incl. tail</label><div class="unit-input"><input type="number" id="stockPitch" step="0.1" min="0"><span>mm</span></div></div>
-            <div class="field"><label for="stockOffset" title="Distance from the top of the tag to where the printable area starts">Printable starts at</label><div class="unit-input"><input type="number" id="stockOffset" step="0.125" min="-2"><span>mm</span></div></div>
-          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="btn" id="presetSaveNew">Save as new preset…</button>
+            <button class="btn" id="presetNew">New preset…</button>
+            <button class="btn" id="presetEdit">Edit preset…</button>
             <button class="btn" id="presetDelete">Delete preset</button>
           </div>
           <div class="muted" style="font-size:11.5px;line-height:1.45" id="presetNote"></div>
@@ -576,6 +579,16 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
             <div class="field"><label for="dpi">Resolution</label><select id="dpi"><option value="203">203 dpi</option><option value="300">300 dpi</option></select></div>
             <div class="field"><label for="feed">Feed direction</label><select id="feed"><option value="normal">As shown</option><option value="rot180">Rotated 180°</option></select></div>
           </div>
+        </div>
+      </div>
+      <div class="panel-section">
+        <h3>Print settings for this design</h3>
+        <div class="stack">
+          <div class="field-row c2">
+            <div class="field"><label for="ovDarkness">Darkness</label><input type="number" id="ovDarkness" step="1" min="0" max="30" placeholder="Stock's setting"></div>
+            <div class="field"><label for="ovSpeed">Print speed</label><input type="number" id="ovSpeed" step="1" min="2" placeholder="Stock's setting"></div>
+          </div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">Leave a field blank to use the stock's setting. A value here replaces it for this design only.</div>
         </div>
       </div>
       <div class="panel-section">
@@ -622,6 +635,34 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
     <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="dlFile">Open design file…</button><button class="btn btn-primary" id="dlClose">Close</button></div>
   </div>
 </div>
+<div class="modal hidden" id="presetEditor" role="dialog" aria-label="Stock preset">
+  <div class="modal-card pe-card">
+    <h2 id="peTitle">Stock preset</h2>
+    <div class="stack">
+      <div class="field"><label for="peName">Name</label><input type="text" id="peName" maxlength="80"></div>
+      <div class="field-row c2">
+        <div class="field"><label for="peW">Printable width</label><div class="unit-input"><input type="text" inputmode="decimal" id="peW"><span>mm</span></div></div>
+        <div class="field"><label for="peL">Printable length</label><div class="unit-input"><input type="text" inputmode="decimal" id="peL"><span>mm</span></div></div>
+      </div>
+      <div class="field-row c2">
+        <div class="field"><label for="pePitch" title="Gap to gap, as the printer reports it for this roll, including any tail it feeds but cannot print on">Pitch, gap to gap</label><div class="unit-input"><input type="text" inputmode="decimal" id="pePitch" placeholder="None"><span>mm</span></div></div>
+        <div class="field"><label for="peOffset" title="Distance from the top of the label to where the printable area starts">Printing starts at</label><div class="unit-input"><input type="text" inputmode="decimal" id="peOffset"><span>mm</span></div></div>
+      </div>
+      <div class="muted" style="font-size:11.5px;line-height:1.45">Fill in the pitch only for a roll whose labels have a tail: it is the length the printer reports for the roll.</div>
+      <div class="field-row c2">
+        <div class="field"><label for="peDarkness">Darkness, 0 to 30</label><input type="text" inputmode="numeric" id="peDarkness" placeholder="Printer's setting"></div>
+        <div class="field"><label for="peSpeed" id="peSpeedLabel">Print speed</label><input type="text" inputmode="numeric" id="peSpeed" placeholder="Printer's setting"></div>
+      </div>
+      <div class="field-row c2">
+        <div class="field"><label for="peMethod">Print method</label><select id="peMethod"><option value="">Printer's setting</option><option value="D">Direct thermal</option><option value="T">Thermal transfer</option></select></div>
+        <div class="field"><label for="peTracking">Media tracking</label><select id="peTracking"><option value="">Printer's setting</option><option value="Y">Gap or notch</option><option value="M">Black mark</option><option value="N">Continuous</option></select></div>
+      </div>
+      <div class="muted" style="font-size:11.5px;line-height:1.45">Leave a setting blank to use the printer's own. The settings are sent with each job for this stock and are not saved in the printer.</div>
+      <div class="pe-why" id="peWhy" role="alert"></div>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="peCancel">Cancel</button><button class="btn btn-primary" id="peSave">Save preset</button></div>
+    </div>
+  </div>
+</div>
 <input type="file" id="openFile" accept=".json,application/json" class="hidden">
 <input type="file" id="imageFile" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp" class="hidden">
 <script src="/labels/kit.js?v=@KIT_V@"></script>
@@ -639,7 +680,8 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 /* designs:begin */
 // The pure part of the design model, with no DOM and no kit: sizes in dots, normalising, design files, the index of
 // designs on the bridge, which design opens first, image sizes and stored page settings. tools/test_designer.mjs runs
-// this block on its own. A design is { id, name, stock: { W, H, dpi, feed, presetId }, elements }, W and H in dots.
+// this block on its own. A design is { id, name, stock: { W, H, dpi, feed, presetId }, override: { darkness, speed },
+// elements }, W and H in dots; override holds the design's own darkness and speed, null for the stock's.
 const IMG_SS = 8;                       // image samples per printer dot: the renderer's own (imageBits), and the stored limit
 const IMG_JPEG_Q = 0.85;                // JPEG quality for a stored image that has no transparency
 const DESIGN_ITEM_MAX = 256 * 1024;     // the bridge's item limit (STORE_ITEM_MAX)
@@ -674,6 +716,14 @@ const FONT_LIST = ['Arial', 'Arial Narrow', 'Helvetica', 'Helvetica Neue', 'Aven
 // An image is a raster the page itself makes or reads: PNG, JPEG, GIF or WebP, inline and base64.
 const IMG_SRC_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]*={0,2}$/;
 const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
+// Print settings, held to the bridge's own "Printer setting ranges" (web-ui): darkness 0 to 30; print speed 2 to 4 at
+// 12 dots/mm, else 2 to 6. The kit sends what it is given within its wider rule (speed to 14); these are the stricter gate.
+const DARKNESS_MIN = 0, DARKNESS_MAX = 30;
+const SPEED_MIN = 2, SPEED_MAX = 6, SPEED_MAX_12DPMM = 4;
+const speedMax = dpmm => (dpmm === 12 ? SPEED_MAX_12DPMM : SPEED_MAX);
+// A stock preset's sizes and where its printable area starts, from the top of the tag, in mm.
+const PRESET_MM_MIN = 1, PRESET_MM_MAX = LABEL_MM_MAX;
+const PRESET_OFFSET_MIN_MM = -2, PRESET_OFFSET_MAX_MM = 20;
 const PREF_DEFAULTS = { grid: true, snap: true, oneBit: true, ox: 0, oy: 0,
                         fit: { area: 'whole', margin: 1, trim: true, rotate: true } };
 const FIT_AREAS = ['whole', 'left', 'right', 'top', 'bottom', 'box'];
@@ -800,6 +850,14 @@ function cleanDesign(raw, env) {
   const pid = own(s, 'presetId');
   if (pid === undefined) { const m = env.match ? env.match(stock.W, stock.H, dpi) : null; stock.presetId = m && presetIdOk(m.id) ? m.id : null; }
   else stock.presetId = presetIdOk(pid) ? pid : null;
+  // the design's own darkness and speed: each null (the stock's) or a whole number in range, speed by the design's dpi
+  const ovRaw = own(raw, 'override'), override = { darkness: null, speed: null };
+  if (ovRaw !== undefined && ovRaw !== null) {
+    if (typeof ovRaw !== 'object' || Array.isArray(ovRaw)) return no('a bad override');
+    const dk = own(ovRaw, 'darkness'), sp = own(ovRaw, 'speed');
+    if (dk !== undefined && dk !== null) { if (!Number.isInteger(dk) || dk < DARKNESS_MIN || dk > DARKNESS_MAX) return no('a bad override darkness'); override.darkness = dk; }
+    if (sp !== undefined && sp !== null) { if (!Number.isInteger(sp) || sp < SPEED_MIN || sp > speedMax(dpi === 300 ? 12 : 8)) return no('a bad override speed'); override.speed = sp; }
+  }
   const elements = [], seen = new Set();
   for (let i = 0; i < els.length; i++) {
     const r = cleanElement(els[i], i, newId, seen);
@@ -807,7 +865,7 @@ function cleanDesign(raw, env) {
     elements.push(r.el);
   }
   const id = own(raw, 'id');
-  return { ok: true, design: { version: 1, id: designIdOk(id) ? id : makeDesignId(), name: (name || '').slice(0, NAME_MAX) || 'Untitled', stock, elements } };
+  return { ok: true, design: { version: 1, id: designIdOk(id) ? id : makeDesignId(), name: (name || '').slice(0, NAME_MAX) || 'Untitled', stock, override, elements } };
 }
 // The sanitised design, or an Error saying what is wrong with it.
 function normaliseDesign(d, env) {
@@ -821,7 +879,7 @@ function normaliseDesign(d, env) {
 // and mm sizes; it is recognised by its stock and elements and sized by cleanDesign().
 function designFile(d) {
   const c = JSON.parse(JSON.stringify(d));
-  return { format: DESIGN_FORMAT, fileVersion: DESIGN_FILE_VERSION, version: 1, id: c.id, name: c.name, stock: c.stock, elements: c.elements };
+  return { format: DESIGN_FORMAT, fileVersion: DESIGN_FILE_VERSION, version: 1, id: c.id, name: c.name, stock: c.stock, override: c.override, elements: c.elements };
 }
 // { ok: true, design } with a new id, or { ok: false, why }. Nothing is changed until this has said ok.
 function parseDesignFile(text, env) {
@@ -1074,6 +1132,71 @@ function fitCheck(d, r, stock) {
   }
   return { ok: !why.length, checked: true, why };
 }
+
+// ---- stock presets: the editor's form, and what a print sends ----
+// A preset is the kit's: { id, name, wMm, lMm, pitchMm, offsetMm, settings: { darkness, speed, method, tracking } },
+// null meaning the printer's own setting (and no pitch). The form holds text, as the fields do.
+const blankIfNull = v => (v === null || v === undefined ? '' : String(v));
+function presetFormOf(p) {
+  const s = p.settings || {};
+  return { id: p.id, name: p.name, wMm: blankIfNull(p.wMm), lMm: blankIfNull(p.lMm), pitchMm: blankIfNull(p.pitchMm), offsetMm: blankIfNull(p.offsetMm),
+           darkness: blankIfNull(s.darkness), speed: blankIfNull(s.speed), method: s.method || '', tracking: s.tracking || '' };
+}
+// The form checked: { ok, preset, why: [sentences] }. dpmm is the printer's reported dots per mm (null when not read),
+// which sets the print speed range. A blank setting is the printer's own (null); a blank pitch is none; a blank start 0.
+function presetCheck(f, dpmm) {
+  const why = [], t = v => String(v == null ? '' : v).trim();
+  const mm = v => (/^-?\d+(\.\d+)?$/.test(t(v)) ? Number(t(v)) : NaN);
+  const whole = v => (/^-?\d+$/.test(t(v)) ? Number(t(v)) : NaN);
+  const name = t(f.name).slice(0, NAME_MAX);
+  if (!name) why.push('Give the preset a name.');
+  const size = (v, what) => { const n = mm(v); if (n >= PRESET_MM_MIN && n <= PRESET_MM_MAX) return n; why.push(`The printable ${what} must be a number of millimetres from ${PRESET_MM_MIN} to ${PRESET_MM_MAX}.`); return null; };
+  const wMm = size(f.wMm, 'width'), lMm = size(f.lMm, 'length');
+  let pitchMm = null;
+  if (t(f.pitchMm)) {
+    pitchMm = mm(f.pitchMm);
+    if (!(pitchMm >= PRESET_MM_MIN && pitchMm <= PRESET_MM_MAX)) { why.push(`The pitch must be a number of millimetres from ${PRESET_MM_MIN} to ${PRESET_MM_MAX}, or blank.`); pitchMm = null; }
+    else if (lMm !== null && pitchMm < lMm) { why.push(`The pitch is the length from gap to gap, so it cannot be less than the printable length (${lMm} mm).`); pitchMm = null; }
+  }
+  const offsetMm = t(f.offsetMm) ? mm(f.offsetMm) : 0;
+  if (!(offsetMm >= PRESET_OFFSET_MIN_MM && offsetMm <= PRESET_OFFSET_MAX_MM)) why.push(`Printing must start between ${PRESET_OFFSET_MIN_MM} and ${PRESET_OFFSET_MAX_MM} mm from the top of the label.`);
+  const setting = (v, lo, hi, what) => {
+    if (!t(v)) return null;
+    const n = whole(v);
+    if (n >= lo && n <= hi) return n;
+    why.push(`${what} must be a whole number from ${lo} to ${hi}, or blank for the printer's setting.`); return null;
+  };
+  const darkness = setting(f.darkness, DARKNESS_MIN, DARKNESS_MAX, 'Darkness'), speed = setting(f.speed, SPEED_MIN, speedMax(dpmm), 'Print speed');
+  const method = t(f.method), tracking = t(f.tracking);
+  if (method && method !== 'D' && method !== 'T') why.push('Choose a print method from the list.');
+  if (tracking && !['Y', 'M', 'N'].includes(tracking)) why.push('Choose a media tracking from the list.');
+  const preset = { name, wMm, lMm, pitchMm, offsetMm: isNum(offsetMm) ? offsetMm : 0,
+                   settings: { darkness, speed, method: method === 'D' || method === 'T' ? method : null, tracking: ['Y', 'M', 'N'].includes(tracking) ? tracking : null } };
+  return { ok: !why.length, preset: f.id ? Object.assign({ id: f.id }, preset) : preset, why };
+}
+// One line saying what a print sends at the head of the job, as Kit.settingsZpl() will build it: the stock's settings
+// (the kit's own ranges: darkness 0 to 30, speed 2 to 14), with the design's darkness and speed in their place.
+const METHOD_WORDS = { D: 'direct thermal', T: 'thermal transfer' };
+const TRACKING_WORDS = { Y: 'gap or notch tracking', M: 'black mark tracking', N: 'continuous media' };
+function settingsLine(stock, override) {
+  const s = (stock && stock.settings) || {}, o = override || {}, fromDesign = [], fromStock = [];
+  const ok = { darkness: v => Number.isInteger(v) && v >= 0 && v <= 30, speed: v => Number.isInteger(v) && v >= 2 && v <= 14 };
+  for (const k of ['darkness', 'speed']) {
+    if (ok[k](o[k])) fromDesign.push(`${k} ${o[k]}`);
+    else if (stock && ok[k](s[k])) fromStock.push(`${k} ${s[k]}`);
+  }
+  if (stock && METHOD_WORDS[s.method]) fromStock.push(METHOD_WORDS[s.method]);
+  if (stock && TRACKING_WORDS[s.tracking]) fromStock.push(TRACKING_WORDS[s.tracking]);
+  const parts = [];
+  if (fromDesign.length) parts.push(fromDesign.join(', ') + ' from this design');
+  if (fromStock.length) parts.push(fromStock.join(', ') + ` from stock “${stock.name}”`);
+  if (!parts.length) return "The printer's own settings.";
+  const line = parts.join('; ') + '.';
+  return line[0].toUpperCase() + line.slice(1);
+}
+// The label's own media tracking: ^MNY (gap or notch), as before, unless the stock sets tracking at the head of the job,
+// which a ^MN in the label would undo.
+const labelTracking = tracking => (['Y', 'M', 'N'].includes(tracking) ? '' : '^MNY\n');
 /* designs:end */
 
 const ptToDots = (pt, dpi) => pt * dpi / 72;
@@ -1095,20 +1218,74 @@ function starterDesign(printer) {
 }
 
 // ---------- label stock presets ----------
-// The page's own list, for sizing designs, kept in memory. What is loaded in the printer comes from the kit; task 3.4
-// moves the presets to Kit.stocks, where they are kept on the bridge.
+// The kit's presets (Kit.stocks, the stocks/all item on the bridge, read through the kit's cleanStock()); there is no
+// built-in one. wMm × lMm is the PRINTABLE area (what designs are drawn on). pitchMm is gap to gap including any tail
+// the printer feeds but cannot print on; offsetMm is where the printable area starts, from the top of the tag.
 const Stocks = {
-  // wMm × lMm is the PRINTABLE area (what designs are drawn on). pitchMm is gap-to-gap including any tail the
-  // printer feeds but can't print on; offsetMm is where the printable area starts, measured from the top of the tag.
-  seed: [{ id: 's-starter', name: `${STARTER_W_MM} × ${STARTER_L_MM} mm`, wMm: STARTER_W_MM, lMm: STARTER_L_MM, offsetMm: 0 }],
-  items: null,
-  list() { if (!this.items) this.items = this.seed.slice(); return this.items; },
+  list() { return Kit.stocks.cached().sort((a, b) => a.name.localeCompare(b.name)); },
   get(id) { return this.list().find(s => s.id === id) || null; },
   // a preset matches a design whose dots are its millimetres at the true pitch of the design's resolution
-  match(W, H, dpi) { return this.list().find(s => mmToDots(s.wMm, dpi) === W && mmToDots(s.lMm, dpi) === H) || null; },
-  save(s) { const l = this.list().filter(x => x.id !== s.id); l.push(s); l.sort((a, b) => a.name.localeCompare(b.name)); this.items = l; },
-  remove(id) { const l = this.list().filter(x => x.id !== id); this.items = l.length ? l : this.seed.slice(); }
+  match(W, H, dpi) { return this.list().find(s => stockMm(s.wMm) && stockMm(s.lMm) && mmToDots(s.wMm, dpi) === W && mmToDots(s.lMm, dpi) === H) || null; }
 };
+
+// ---------- the stock preset editor ----------
+// One dialog for a new preset and an edit. Each field is checked as it is entered (presetCheck()), and the kit checks
+// the preset again when it is saved and when its settings are sent. With the store not ready, nothing can be saved.
+const PE_FIELDS = { name: '#peName', wMm: '#peW', lMm: '#peL', pitchMm: '#pePitch', offsetMm: '#peOffset', darkness: '#peDarkness',
+                    speed: '#peSpeed', method: '#peMethod', tracking: '#peTracking' };
+let peId = null, peDone = null;
+const peDpmm = () => { const p = Kit.state.printer; return p && p.dpmm > 0 ? p.dpmm : null; };
+function peForm() { const f = { id: peId }; for (const [k, sel] of Object.entries(PE_FIELDS)) f[k] = $(sel).value; return f; }
+function peShowWhy(all) {
+  const r = presetCheck(peForm(), peDpmm());
+  $('#peWhy').textContent = Designs.ready() ? (all ? r.why.join(' ') : '') : 'Presets cannot be saved: the bridge cannot store them at the moment.';
+  $('#peSave').disabled = !Designs.ready();
+  return r;
+}
+// p: a preset to edit, or the fields of a new one (no id). done(preset) runs after it is saved.
+function openPresetEditor(p, done) {
+  const f = presetFormOf(Object.assign({ name: '', wMm: null, lMm: null, pitchMm: null, offsetMm: 0, settings: {} }, p));
+  peId = p.id || null; peDone = done || null;
+  for (const [k, sel] of Object.entries(PE_FIELDS)) $(sel).value = f[k];
+  $('#peTitle').textContent = peId ? 'Edit stock preset' : 'New stock preset';
+  $('#peSpeedLabel').textContent = `Print speed, ${SPEED_MIN} to ${speedMax(peDpmm())}`;
+  peShowWhy(false);
+  $('#presetEditor').classList.remove('hidden');
+  $('#peName').focus();
+}
+const closePresetEditor = () => { $('#presetEditor').classList.add('hidden'); peId = null; peDone = null; };
+Object.values(PE_FIELDS).forEach(sel => $(sel).addEventListener('change', () => peShowWhy(true)));
+$('#peCancel').addEventListener('click', closePresetEditor);
+$('#presetEditor').addEventListener('click', e => { if (e.target === $('#presetEditor')) closePresetEditor(); });
+$('#peSave').addEventListener('click', async () => {
+  const r = peShowWhy(true);
+  if (!r.ok || !Designs.ready()) return;
+  const done = peDone;
+  $('#peSave').disabled = true;
+  try {
+    const saved = await Kit.stocks.save(r.preset);
+    closePresetEditor();
+    if (done) done(saved);
+    stocksChanged();
+  } catch (e) {
+    $('#peWhy').textContent = 'Not saved: ' + (e && e.message ? e.message : 'the bridge refused.');
+  } finally { $('#peSave').disabled = !Designs.ready(); }
+});
+// After a preset is saved or deleted: what depends on the loaded stock and on the list is drawn again.
+function stocksChanged() {
+  renderPrinterFacts();
+  if (App.design) { refreshPrintGate(labelCount()); Editor.refreshLabelTab(); }
+}
+// The printer reports labels no preset matches: a new preset filled in with the reported printable width and label
+// length (at the reading's true dots per mm), no pitch, every setting the printer's. Saved, it is the loaded stock.
+function presetFromPrinter() {
+  const r = printerRead();
+  if (!r || !r.wDots || !r.lDots) return;
+  const w = +r.wMm.toFixed(1), l = +r.lMm.toFixed(1);
+  openPresetEditor({ name: `${mmText(w)} × ${mmText(l)} mm`, wMm: w, lMm: l, pitchMm: null, offsetMm: 0,
+                     settings: { darkness: null, speed: null, method: null, tracking: null } });
+}
+document.addEventListener('click', e => { if (e.target.closest('.make-preset')) presetFromPrinter(); });
 
 // ---------- page settings (page-designer/settings on the bridge) ----------
 // Grid, snap and 1-bit toggles, nudge and the image fit options. Read after the kit is up; nothing is
@@ -1387,15 +1564,16 @@ function toHex(bits, BPR, H) {
   }
   return s;
 }
-function labelZpl(d, values, qty, nudge, offsetDots = 0) {
+function labelZpl(d, values, qty, nudge, offsetDots = 0, tracking = null) {
   const r = renderBits(d, values);
   // Orientation, width and gap tracking are sent with every job: the printer does not keep them after a power cycle.
+  // A stock that sets media tracking sends it at the head of the job instead (labelTracking()).
   const po = d.stock.feed === 'rot180' ? 'N' : 'I';
   // A negative "start" (offset) trims that many rows off the top of the image instead of moving it up.
   const down = (nudge.y | 0) + Math.round(offsetDots);
   const skip = Math.max(0, -down), H = r.H - skip;
   const bits = skip ? r.bits.subarray(skip * r.BPR) : r.bits, total = bits.length;
-  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n^MNY\n^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
+  return `^XA\n^PO${po}\n^PW${r.W}\n^LH${nudge.x | 0},${Math.max(0, down)}\n${labelTracking(tracking)}^FO0,0^GFA,${total},${total},${r.BPR},\n${toHex(bits, r.BPR, H)}^FS\n^PQ${Math.max(1, qty | 0)},0,1,Y\n^XZ\n`;
 }
 
 // ---------- print position ----------
@@ -1937,7 +2115,9 @@ function refreshPrintGate(n) {
   } else { dot = 'err'; text = `<b>Can't print yet:</b> ${esc(fit.why.join(' '))}`; }
   line.className = 'stock-line' + (fit.ok ? '' : ' bad');
   if (Kit.state.stale) text += ' Not confirmed: the last read of the bridge failed.';
-  line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button></span>`;
+  const offer = r && r.wDots && r.lDots && !Kit.loadedStock() ? ' <button class="btn-link make-preset">Make a stock preset for these labels</button>' : '';
+  line.innerHTML = `<span class="dot ${dot}"></span><span>${text} <button class="btn-link check-again">Check again</button>${offer}</span>`;
+  $('#sendLine').textContent = settingsLine(Kit.loadedStock(), App.design.override);
   $('#nudgeNote').textContent = +trueDpmm(App.design.stock.dpi).toFixed(2);
   const b = $('#printBtn'); b.textContent = n ? `Print ${n} label${n === 1 ? '' : 's'}` : 'Print'; b.disabled = printing || !n || !fit.ok;
 }
@@ -2010,11 +2190,13 @@ $('#printBtn').addEventListener('click', async () => {
     if (!fit.ok) return;                                           // blocked: the line above the button gives the reasons
     const stock = Kit.loadedStock();
     const off = Math.round((+(stock && stock.offsetMm) || 0) * trueDpmm(d.stock.dpi));
-    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off)).join('');   // one job for all the rows, as before
+    const tracking = stock && stock.settings ? stock.settings.tracking : null;
+    const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off, tracking)).join('');   // one job for all the rows, as before
     const note = fit.checked ? '' : ' The stock could not be checked.';
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
     // the page has just refreshed; when that read failed the kit asks again itself
-    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined, fresh: !Kit.state.stale });
+    // the stock's print settings and the design's darkness and speed go at the head of the job (Kit.settingsZpl())
+    const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined, override: d.override, fresh: !Kit.state.stale });
     const text = (res.text || '').trim();
     // a print counts as a use of a stored design, after the job and without holding it up
     if (res.kind === 'sent' && !saved && App.design === d && App.onBridge && Designs.ready()) serial(() => Designs.touch(d.id)).catch(() => {});
@@ -2907,20 +3089,24 @@ Object.assign(Editor, {
   },
 
   /* ---------- Label tab ---------- */
-  // A design's size is the printable area. It can be linked to a stock preset (pitch/offset live on the preset)
-  // or be a custom size. Editing width/length unlinks it unless the new size matches a preset.
-  currentPreset() { const st = this.d.stock, p = st.presetId && Stocks.get(st.presetId); return p && mmToDots(p.wMm, st.dpi) === st.W && mmToDots(p.lMm, st.dpi) === st.H ? p : null; },
+  // A design's size is the printable area. It can be linked to one of the kit's stock presets (pitch, start and print
+  // settings live on the preset) or be a custom size. Editing width/length unlinks it unless the new size matches a
+  // preset. A design whose preset no longer exists keeps its own size and simply has none.
+  currentPreset() { const st = this.d.stock, p = st.presetId && Stocks.get(st.presetId); return p && stockMm(p.wMm) && stockMm(p.lMm) && mmToDots(p.wMm, st.dpi) === st.W && mmToDots(p.lMm, st.dpi) === st.H ? p : null; },
   refreshLabelTab() {
+    if (!this.d) return;
     const d = this.d, { W, H } = labelDots(d), p = this.currentPreset();
-    $('#stockPreset').innerHTML = Stocks.list().map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${+st.wMm} × ${+st.lMm} mm</option>`).join('') + '<option value="">Custom size (not a preset)</option>';
+    $('#stockPreset').innerHTML = Stocks.list().filter(st => stockMm(st.wMm) && stockMm(st.lMm)).map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${+st.wMm} × ${+st.lMm} mm</option>`).join('') + '<option value="">Custom size (not a preset)</option>';
     $('#stockPreset').value = p ? p.id : '';
     $('#labelW').value = mmText(designMm(d).w); $('#labelL').value = mmText(designMm(d).l);
-    $('#stockPitch').value = p ? (p.pitchMm || '') : ''; $('#stockOffset').value = p ? (+p.offsetMm || 0) : '';
-    $('#stockPitch').disabled = $('#stockOffset').disabled = !p;
-    $('#presetDelete').disabled = !p || Stocks.list().length <= 1;
+    $('#presetEdit').disabled = $('#presetDelete').disabled = !p;
     $('#presetNote').textContent = p
-      ? (p.pitchMm > p.lMm ? `Tags are ${+p.pitchMm} mm gap to gap; ${+p.lMm} mm is printable and the rest is tail. Changing pitch or start updates the preset for every design that uses it.` : 'Changing pitch or start updates the preset for every design that uses it.')
-      : 'Custom size. Save it as a preset to record the tag pitch and where printing starts.';
+      ? (p.pitchMm > p.lMm ? `Tags are ${+p.pitchMm} mm gap to gap; ${+p.lMm} mm is printable and the rest is tail. ` : '')
+        + (+p.offsetMm ? `Printing starts ${+p.offsetMm} mm from the top. ` : '') + settingsLine(p, null) + ' Editing the preset changes it for every design that uses it.'
+      : 'Custom size. Save it as a preset to record the pitch, where printing starts and the print settings.';
+    const ov = d.override || {};
+    $('#ovDarkness').value = ov.darkness == null ? '' : ov.darkness; $('#ovSpeed').value = ov.speed == null ? '' : ov.speed;
+    $('#ovSpeed').max = String(speedMax(d.stock.dpi === 300 ? 12 : 8));
     $('#dpi').value = String(d.stock.dpi); $('#feed').value = d.stock.feed;
     $('#designName').value = d.name; $('#designFileName').textContent = fileNameFor(d);
     $('#labelDots').textContent = `${W} × ${H} dots at ${d.stock.dpi} dpi`;
@@ -2942,30 +3128,49 @@ Object.assign(Editor, {
     });
     $('#labelW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(v, 0); });
     $('#labelL').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(0, v); });
-    const presetField = (id, key) => $(id).addEventListener('change', e => {
-      const p = this.currentPreset(); if (!p) return;
-      const v = parseFloat(e.target.value) || 0;
-      p[key] = key === 'offsetMm' ? Math.max(-2, Math.min(20, v)) : Math.max(0, v); Stocks.save(p);
-      syncSettingInputs(); this.refreshLabelTab();
+    // a new preset starts from the design's own size; once saved the design is linked to it
+    $('#presetNew').addEventListener('click', () => {
+      const d = this.d, mm = designMm(d);
+      openPresetEditor({ name: '', wMm: +mm.w.toFixed(2), lMm: +mm.l.toFixed(2), pitchMm: null, offsetMm: 0, settings: {} }, p => {
+        if (App.design !== d) return;
+        const m = Stocks.match(d.stock.W, d.stock.H, d.stock.dpi);
+        if (m && m.id === p.id && d.stock.presetId !== p.id) { d.stock.presetId = p.id; this.commit({ fromPanel: true }); }
+      });
     });
-    presetField('#stockPitch', 'pitchMm'); presetField('#stockOffset', 'offsetMm');
-    $('#presetSaveNew').addEventListener('click', () => {
-      const st = this.d.stock, mm = designMm(this.d), wMm = +mm.w.toFixed(2), lMm = +mm.l.toFixed(2), name = prompt(`Name for a ${mmText(wMm)} × ${mmText(lMm)} mm stock preset:`, 'New stock'); if (!name) return;
-      const pitch = parseFloat(prompt('Tag pitch, gap to gap including any tail (mm). Leave blank if the whole tag is printable:', '') || '') || 0;
-      const p = { id: 's-' + uid(), name: name.trim(), wMm, lMm, pitchMm: pitch > lMm ? pitch : 0, offsetMm: 0 };
-      Stocks.save(p); st.presetId = p.id; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
-    });
-    $('#presetDelete').addEventListener('click', () => {
+    $('#presetEdit').addEventListener('click', () => { const p = this.currentPreset(); if (p) openPresetEditor(p); });
+    $('#presetDelete').addEventListener('click', async () => {
       const p = this.currentPreset(); if (!p) return;
       if (!confirm(`Delete the stock preset “${p.name}”? Designs using it keep their size.`)) return;
-      Stocks.remove(p.id); this.d.stock.presetId = null; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
+      try { await Kit.stocks.remove(p.id); }
+      catch (e) { Kit.notice('preset', 'Preset not deleted: ' + esc(e && e.message ? e.message : 'the bridge refused.') + dismissLink('preset')); return; }
+      Kit.notice('preset', '');
+      if (this.d.stock.presetId === p.id) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); }
+      stocksChanged();
     });
+    // the design's own darkness and speed: blank is the stock's; a value outside the range is refused with a sentence
+    const ovField = (sel, key, lo, hiOf, what) => $(sel).addEventListener('change', e => {
+      const t = e.target.value.trim(), hi = hiOf(), n = /^\d+$/.test(t) ? Number(t) : NaN;
+      if (t && !(n >= lo && n <= hi)) {
+        Kit.notice('override', esc(`${what} must be a whole number from ${lo} to ${hi}, or blank for the stock's setting.`) + dismissLink('override'));
+        this.refreshLabelTab(); return;
+      }
+      Kit.notice('override', '');
+      this.d.override = Object.assign({ darkness: null, speed: null }, this.d.override, { [key]: t ? n : null });
+      this.commit({ fromPanel: true }); this.refreshLabelTab();
+    });
+    ovField('#ovDarkness', 'darkness', DARKNESS_MIN, () => DARKNESS_MAX, 'Darkness');
+    ovField('#ovSpeed', 'speed', SPEED_MIN, () => speedMax(this.d.stock.dpi === 300 ? 12 : 8), 'Print speed');
     $('#dpi').addEventListener('change', e => {
       const nd = +e.target.value, k = trueDpmm(nd) / trueDpmm(this.d.stock.dpi), st = this.d.stock;
       if (Math.round(st.W * k) > DESIGN_DOTS_MAX || Math.round(st.H * k) > DESIGN_DOTS_MAX) {   // too large at the other pitch: refused
         Kit.notice('labelsize', esc(labelLimitSentence(nd)) + dismissLink('labelsize')); e.target.value = String(st.dpi); return;
       }
       st.W = clampDots(st.W * k); st.H = clampDots(st.H * k);          // the same millimetres at the other pitch
+      const ov = this.d.override;
+      if (ov && ov.speed !== null && ov.speed > speedMax(nd === 300 ? 12 : 8)) {   // too fast at the new resolution: the stock's
+        Kit.notice('override', esc(`This design's print speed ${ov.speed} is too fast at ${nd} dpi, so it now uses the stock's setting.`) + dismissLink('override'));
+        ov.speed = null;
+      }
       this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -ELEMENT_DOTS_MAX, clampEl(Math.round(el[p] * k)))));
       this.d.stock.dpi = nd; relayout();
     });

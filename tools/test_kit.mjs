@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS } = require('../firmware/main/pages/kit.js');
+const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock, printLimitMs, KIT_PRINT_MAX_MS, cleanStock,
+  STOCK_NAME_MAX } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
 
@@ -352,4 +353,83 @@ test('the recheck does nothing extra when a refresh is in flight', async () => {
   await arm.f();                            // fires with that refresh in flight
   await p;
   eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 2);   // that refresh only, no recheck request set
+});
+
+// ---------------- stock presets read from the store are rebuilt from known keys ----------------
+test('cleanStock: a whole preset is kept as it is, with exactly the known keys', () => {
+  const p = { id: 'tags-24-x-27', name: 'Tags 24 x 27', wMm: 24, lMm: 27, pitchMm: 60.6, offsetMm: 1.5,
+    settings: { darkness: 18, speed: 3, method: 'T', tracking: 'M' } };
+  assert.deepEqual(cleanStock(p), p);
+  // the presets written before print settings had none: every setting is the printer's (null)
+  assert.deepEqual(cleanStock({ id: 'a', lMm: 20 }), { id: 'a', name: 'a', wMm: null, lMm: 20, pitchMm: null, offsetMm: 0, settings: none });
+});
+
+test('cleanStock: ids, __proto__, unknown keys and markup', () => {
+  // no usable id: the preset is dropped
+  for (const id of [undefined, '', 'a b', 'a/b', 'x'.repeat(33), 42, '__proto__', 'constructor', 'prototype']) eq(cleanStock({ id, lMm: 20 }), null, String(id));
+  eq(cleanStock(null), null); eq(cleanStock('x'), null); eq(cleanStock([{ id: 'a' }]), null);
+  const raw = JSON.parse('{"id": "a", "name": "<img src=x onerror=alert(1)>", "lMm": 20, "onclick": "x", "__proto__": {"polluted": 1, "pitchMm": 5},' +
+    ' "settings": {"darkness": 9, "__proto__": {"speed": 4}, "extra": 1}}');
+  const c = cleanStock(raw);
+  // the name is kept as text: it is data, and the pages never put it into markup unescaped
+  eq(c.name, '<img src=x onerror=alert(1)>');
+  assert.deepEqual(Object.keys(c).sort(), ['id', 'lMm', 'name', 'offsetMm', 'pitchMm', 'settings', 'wMm']);
+  assert.deepEqual(Object.keys(c.settings).sort(), ['darkness', 'method', 'speed', 'tracking']);
+  eq(c.pitchMm, null); eq(c.settings.speed, null); eq(c.settings.darkness, 9);
+  eq(Object.getPrototypeOf(c), Object.prototype); eq(({}).polluted, undefined); eq(c.polluted, undefined);
+  // a long name is cut to STOCK_NAME_MAX (80)
+  eq(STOCK_NAME_MAX, 80);
+  eq(cleanStock({ id: 'a', name: 'n'.repeat(200) }).name.length, 80);
+  eq(cleanStock({ id: 'a', name: { x: 1 } }).name, 'a');
+});
+
+test('cleanStock: sizes and settings outside their ranges are unset', () => {
+  // sizes: positive finite millimetres up to 1500; anything else is null. A pitch of 0 would match a 0 mm reading: null.
+  const c = cleanStock({ id: 'a', wMm: -5, lMm: '27', pitchMm: 0, offsetMm: 50 });
+  eq(c.wMm, null); eq(c.lMm, null); eq(c.pitchMm, null);
+  eq(c.offsetMm, 0);                                                   // -2 to 20 mm, else 0
+  eq(cleanStock({ id: 'a', lMm: 1500 }).lMm, 1500); eq(cleanStock({ id: 'a', lMm: 1501 }).lMm, null);
+  eq(cleanStock({ id: 'a', offsetMm: -2 }).offsetMm, -2); eq(cleanStock({ id: 'a', offsetMm: 20 }).offsetMm, 20);
+  eq(cleanStock({ id: 'a', offsetMm: Infinity }).offsetMm, 0);
+  // settings by the kit's rule (settingsZpl): darkness 0 to 30, speed 2 to 14, method D or T, tracking Y, M or N
+  const s = (settings) => cleanStock({ id: 'a', settings }).settings;
+  assert.deepEqual(s({ darkness: 0, speed: 2, method: 'D', tracking: 'Y' }), { darkness: 0, speed: 2, method: 'D', tracking: 'Y' });
+  assert.deepEqual(s({ darkness: 30, speed: 14, method: 'T', tracking: 'N' }), { darkness: 30, speed: 14, method: 'T', tracking: 'N' });
+  assert.deepEqual(s({ darkness: 31, speed: 15, method: 'X', tracking: 'A' }), none);
+  assert.deepEqual(s({ darkness: -1, speed: 1, method: 'd', tracking: 'm' }), none);
+  assert.deepEqual(s({ darkness: 9.5, speed: '3x', method: 1, tracking: null }), none);
+  // the plain decimal strings a form gives are numbers, as settingsZpl takes them
+  assert.deepEqual(s({ darkness: '18', speed: '3' }), { darkness: 18, speed: 3, method: null, tracking: null });
+  assert.deepEqual(s('nope'), none);
+});
+
+test('Kit.stocks: list rebuilds each preset, drops unusable ones and repeated ids; cached() is that list', async () => {
+  const stored = JSON.stringify([{ id: 'a', name: 'A', lMm: 20, settings: { darkness: 99 } }, { id: '__proto__', lMm: 5 }, 'x', null, { id: 'a', name: 'again' },
+    { id: 'b', name: '<b>B</b>', lMm: 60.6, junk: 1 }]);
+  const { kit } = rig(base({ 'GET /api/store/stocks/all': { status: 200, body: stored } }));
+  await kit.init({ slug: 'designer' });
+  const l = kit.stocks.cached();
+  assert.deepEqual(l.map((p) => p.id), ['a', 'b']);
+  eq(l[0].settings.darkness, null); eq(l[1].name, '<b>B</b>'); eq(l[1].junk, undefined);
+  // cached() is a copy: changing it changes nothing in the kit
+  l.pop(); eq(kit.stocks.cached().length, 2);
+});
+
+test('Kit.stocks: save cleans the preset, makes its id, and writes the whole list back', async () => {
+  let stored = '[]';
+  const { kit, calls } = rig(base({ 'GET /api/store/stocks/all': () => ({ status: 200, body: stored }),
+    'PUT /api/store/stocks/all': (o) => { stored = o.body; return { status: 200 }; } }));
+  await kit.init({ slug: 'designer' });
+  const p = await kit.stocks.save({ name: 'Tags 24 x 27', wMm: 24, lMm: 27, pitchMm: 60.6, offsetMm: 0, settings: { darkness: '18', speed: 3, method: null, tracking: null }, extra: '<i>' });
+  eq(p.id, 'tags-24-x-27');
+  assert.deepEqual(JSON.parse(stored), [{ id: 'tags-24-x-27', name: 'Tags 24 x 27', wMm: 24, lMm: 27, pitchMm: 60.6, offsetMm: 0,
+    settings: { darkness: 18, speed: 3, method: null, tracking: null } }]);
+  eq(kit.stocks.cached()[0].id, 'tags-24-x-27');
+  // the reading is 201 dmm = 20.1 mm; a saved 20 mm preset is the loaded one at once
+  await kit.stocks.save({ name: 'Twenty', lMm: 20 });
+  eq(kit.loadedStock().name, 'Twenty');
+  // an id that the store cannot take is refused and nothing is written
+  const puts = calls.filter((c) => c.key === 'PUT /api/store/stocks/all').length;
+  await assert.rejects(kit.stocks.save({ id: 'a b', name: 'x' }), /not a stock preset/);
+  eq(calls.filter((c) => c.key === 'PUT /api/store/stocks/all').length, puts);
 });

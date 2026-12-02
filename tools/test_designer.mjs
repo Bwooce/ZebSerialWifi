@@ -17,7 +17,7 @@ const ctx = vm.createContext({});
 const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
   applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem, mergeRows, planIndexWrite,
-  listedIds, autoVarName, labelLimitSentence, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
+  listedIds, autoVarName, labelLimitSentence, presetCheck, settingsLine, speedMax, labelTracking, presetFormOf, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
   utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
 const CtxObject = vm.runInContext('Object', ctx);
@@ -595,7 +595,7 @@ test('sanitiser: unknown keys are gone, at every level', () => {
   const r = D.parseDesignFile(JSON.stringify({ format: 'zebserial-label-design', fileVersion: 1, name: 'N', extra: 1, script: '<b>',
     stock: { W: 192, H: 216, dpi: 203, colour: 'red' }, elements: [okBox({ onclick: 'alert(1)', style: 'x', fx: 0.5 })] }));
   assert.equal(r.ok, true);
-  same(Object.keys(r.design).sort(), ['elements', 'id', 'name', 'stock', 'version']);
+  same(Object.keys(r.design).sort(), ['elements', 'id', 'name', 'override', 'stock', 'version']);
   same(Object.keys(r.design.stock).sort(), ['H', 'W', 'dpi', 'feed', 'presetId']);
   same(Object.keys(r.design.elements[0]).sort(), ['fill', 'fx', 'fy', 'h', 'hidden', 'id', 'locked', 'name', 'rot', 'stroke', 'type', 'w', 'x', 'y']);
   // a known key the drawing reads keeps a good value: fx 0.5 dot
@@ -729,4 +729,98 @@ test('a variable name made from an element name is a proper variable name', () =
   // a 40-character name taken: the suffix still fits, the name is cut to make room (38 + "_2")
   const long = 'A'.repeat(40);
   assert.equal(D.autoVarName(long, new Set([long])), 'A'.repeat(38) + '_2');
+});
+
+// ---------------- task 3.4: stock presets, print settings and the design's override ----------------
+test('the preset editor: a filled-in form becomes a preset', () => {
+  const form = { name: ' Tags 24 x 27 ', wMm: '24', lMm: '27', pitchMm: '60.6', offsetMm: '', darkness: '18', speed: '3', method: '', tracking: '' };
+  const r = D.presetCheck(form, 8);
+  assert.equal(r.ok, true, r.why.join(' '));
+  same(r.preset, { name: 'Tags 24 x 27', wMm: 24, lMm: 27, pitchMm: 60.6, offsetMm: 0, settings: { darkness: 18, speed: 3, method: null, tracking: null } });
+  // an id is kept for an edit; blank pitch is none; every setting may be the printer's own (blank, null)
+  const r2 = D.presetCheck({ id: 'tags', name: 'T', wMm: '24', lMm: '27', pitchMm: '', offsetMm: '1.5', darkness: '', speed: '', method: 'T', tracking: 'M' }, 12);
+  same(r2.preset, { id: 'tags', name: 'T', wMm: 24, lMm: 27, pitchMm: null, offsetMm: 1.5, settings: { darkness: null, speed: null, method: 'T', tracking: 'M' } });
+});
+
+test('the preset editor: print speed is held to the printer\'s range, the other fields to theirs', () => {
+  const ok = { name: 'T', wMm: '24', lMm: '27', pitchMm: '', offsetMm: '0', darkness: '', speed: '', method: '', tracking: '' };
+  const why = (more, dpmm = 8) => D.presetCheck({ ...ok, ...more }, dpmm).why.join(' ');
+  // web-ui "Printer setting ranges": speed 2 to 4 at 12 dots/mm, else 2 to 6 (and 2 to 6 when nothing is read)
+  assert.equal(D.speedMax(12), 4); assert.equal(D.speedMax(8), 6); assert.equal(D.speedMax(null), 6);
+  assert.equal(why({ speed: '5' }, 12), "Print speed must be a whole number from 2 to 4, or blank for the printer's setting.");
+  assert.equal(D.presetCheck({ ...ok, speed: '5' }, 8).ok, true);
+  assert.equal(D.presetCheck({ ...ok, speed: '6' }, null).ok, true);
+  assert.equal(why({ speed: '7' }, null), "Print speed must be a whole number from 2 to 6, or blank for the printer's setting.");
+  assert.equal(why({ speed: '1' }), "Print speed must be a whole number from 2 to 6, or blank for the printer's setting.");
+  // darkness 0 to 30, whole numbers
+  for (const d of ['31', '-1', '9.5', 'x']) assert.equal(why({ darkness: d }), "Darkness must be a whole number from 0 to 30, or blank for the printer's setting.", d);
+  assert.equal(D.presetCheck({ ...ok, darkness: '0' }).preset.settings.darkness, 0);
+  assert.equal(D.presetCheck({ ...ok, darkness: '30' }).preset.settings.darkness, 30);
+  // name, sizes, pitch and offset
+  assert.equal(why({ name: '  ' }), 'Give the preset a name.');
+  assert.equal(why({ wMm: '0' }), 'The printable width must be a number of millimetres from 1 to 1500.');
+  assert.equal(why({ lMm: 'abc' }), 'The printable length must be a number of millimetres from 1 to 1500.');
+  assert.equal(why({ lMm: '1501' }), 'The printable length must be a number of millimetres from 1 to 1500.');
+  assert.equal(why({ pitchMm: '20' }), 'The pitch is the length from gap to gap, so it cannot be less than the printable length (27 mm).');
+  assert.equal(D.presetCheck({ ...ok, pitchMm: '27' }).preset.pitchMm, 27);
+  assert.equal(why({ offsetMm: '25' }), 'Printing must start between -2 and 20 mm from the top of the label.');
+  assert.equal(why({ method: 'X' }), 'Choose a print method from the list.');
+  assert.equal(why({ tracking: 'A' }), 'Choose a media tracking from the list.');
+  // more than one wrong: every sentence
+  assert.equal(D.presetCheck({ ...ok, name: '', darkness: '40' }).why.length, 2);
+});
+
+test('the preset editor: a preset shown in the form and read back is the same preset', () => {
+  const p = { id: 'tags', name: 'Tags', wMm: 24, lMm: 27, pitchMm: 60.6, offsetMm: 0, settings: { darkness: 18, speed: null, method: 'D', tracking: null } };
+  const f = D.presetFormOf(p);
+  same(f, { id: 'tags', name: 'Tags', wMm: '24', lMm: '27', pitchMm: '60.6', offsetMm: '0', darkness: '18', speed: '', method: 'D', tracking: '' });
+  same(D.presetCheck(f, 8).preset, p);
+  // a preset with no sizes (older presets) shows blank fields
+  same(D.presetFormOf({ id: 'a', name: 'a', wMm: null, lMm: 20, pitchMm: null, offsetMm: 0, settings: { darkness: null, speed: null, method: null, tracking: null } }),
+    { id: 'a', name: 'a', wMm: '', lMm: '20', pitchMm: '', offsetMm: '0', darkness: '', speed: '', method: '', tracking: '' });
+});
+
+test('what will be sent: one line naming the settings and where each comes from', () => {
+  const none = { darkness: null, speed: null, method: null, tracking: null };
+  const tag = { id: 't', name: 'Tags 24 x 27', settings: { ...none, darkness: 18, speed: 3 } };
+  assert.equal(D.settingsLine(null, null), "The printer's own settings.");
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: none }, { darkness: null, speed: null }), "The printer's own settings.");
+  assert.equal(D.settingsLine(tag, { darkness: null, speed: null }), 'Darkness 18, speed 3 from stock “Tags 24 x 27”.');
+  // the design's darkness replaces the stock's
+  assert.equal(D.settingsLine(tag, { darkness: 25, speed: null }), 'Darkness 25 from this design; speed 3 from stock “Tags 24 x 27”.');
+  assert.equal(D.settingsLine(null, { darkness: null, speed: 2 }), 'Speed 2 from this design.');
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, method: 'T', tracking: 'M' } }, null), 'Thermal transfer, black mark tracking from stock “X”.');
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, method: 'D', tracking: 'Y' } }, null), 'Direct thermal, gap or notch tracking from stock “X”.');
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, tracking: 'N' } }, null), 'Continuous media from stock “X”.');
+  // values the kit would not send are not named: the kit's rule, darkness 0 to 30 and speed 2 to 14
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, darkness: 31, speed: 15 } }, { darkness: null, speed: null }), "The printer's own settings.");
+  assert.equal(D.settingsLine({ id: 'x', name: 'X', settings: { ...none, darkness: 0 } }, null), 'Darkness 0 from stock “X”.');
+});
+
+test('the label body leaves media tracking to the stock when the stock sets it', () => {
+  // the job's head carries ^MN from the stock's settings; a ^MNY in the label would undo it
+  assert.equal(D.labelTracking(null), '^MNY\n');
+  assert.equal(D.labelTracking(undefined), '^MNY\n');
+  for (const t of ['Y', 'M', 'N']) assert.equal(D.labelTracking(t), '');
+});
+
+test('a design\'s print setting override is checked by the sanitiser, and kept in its file', () => {
+  const d = (override, dpi = 203) => ({ stock: { W: 100, H: 100, dpi }, elements: [], ...(override === undefined ? {} : { override }) });
+  same(D.normaliseDesign(d(undefined)).override, { darkness: null, speed: null });
+  same(D.normaliseDesign(d(null)).override, { darkness: null, speed: null });
+  same(D.normaliseDesign(d({ darkness: 25 })).override, { darkness: 25, speed: null });
+  same(D.normaliseDesign(d({ darkness: 0, speed: 6 })).override, { darkness: 0, speed: 6 });
+  // speed by the design's own resolution: 2 to 4 at 300 dpi (12 dots/mm), 2 to 6 at 203
+  assert.throws(() => D.normaliseDesign(d({ speed: 5 }, 300)), /bad override speed/);
+  same(D.normaliseDesign(d({ speed: 4 }, 300)).override, { darkness: null, speed: 4 });
+  for (const o of [{ darkness: 31 }, { darkness: -1 }, { darkness: '25' }, { darkness: 9.5 }]) assert.throws(() => D.normaliseDesign(d(o)), /bad override darkness/, JSON.stringify(o));
+  for (const o of [{ speed: 7 }, { speed: 1 }, { speed: '3' }]) assert.throws(() => D.normaliseDesign(d(o)), /bad override speed/, JSON.stringify(o));
+  for (const o of ['x', 5, [1]]) assert.throws(() => D.normaliseDesign(d(o)), /bad override/, JSON.stringify(o));
+  // unknown keys and __proto__ go
+  const o = D.normaliseDesign(JSON.parse('{"stock": {"W": 100, "H": 100}, "elements": [], "override": {"darkness": 9, "method": "T", "__proto__": {"speed": 3}}}')).override;
+  same(o, { darkness: 9, speed: null });
+  // the file holds it, and reading the file back gives it again
+  const dz = D.normaliseDesign(d({ darkness: 25, speed: 3 }));
+  same(D.designFile(dz).override, { darkness: 25, speed: 3 });
+  same(D.parseDesignFile(JSON.stringify(D.designFile(dz))).design.override, { darkness: 25, speed: 3 });
 });
