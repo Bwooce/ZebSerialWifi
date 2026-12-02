@@ -494,6 +494,11 @@ session does not have it.
 
 **Satisfies:** label-designer-page "Designer page", "Starter design".
 
+- [ ] 3.1.0 Assess replacing Fabric.js. It is used only for invisible proxy rectangles that are selected, dragged
+      and resized; it is 313 KB of the page's 475 KB. List every Fabric call the `Editor` makes and what each gives
+      the user (selection, multi-select, handles, rotation, snapping, keyboard). Report the list and an estimate to
+      the lead before changing anything. The lead rules: replace it with the page's own pointer handling (then
+      `fabric.min.js` leaves `pages/`, `s_label_files[]` and the specs), or keep it as the separately cached file.
 - [ ] 3.1.1 Copy the page in without line 628 (Fabric.js); load `/labels/fabric.min.js?v=` and `kit.js?v=`.
 - [ ] 3.1.2 Delete `LOGO_SRC`, `defaultDesign()`'s price tag, the `s-pricetag` seed and `upgradeDefault()`. Add
       `starterDesign()` with `STARTER_W_MM = 50`, `STARTER_L_MM = 25`.
@@ -522,6 +527,13 @@ bridge".
 
 - [ ] 3.3.1 `Designs` over `Kit.store`: items `designs/<id>` and `designs/index`
       (`[{ id, name, dpi, W, H, lastUsed }]`). Rebuild the index when its ids differ from the listing. No cap of 12.
+      Opening the Designer reads the index and one design body, no more.
+- [ ] 3.3.1a Saving is deliberate: a design is written to the bridge on Save, on leaving the editor view and before a
+      print, never on each edit. Between saves the page shows an "unsaved" mark and keeps the work in memory. A
+      refused or failed save (bridge busy, store full) keeps the work, says why in one sentence and offers to try
+      again; `beforeunload` warns while there is unsaved work.
+- [ ] 3.3.1b An imported image is scaled down to the size it prints at (its box in dots, times the 8 samples per
+      dot the renderer uses) before it is stored, so a design never carries more pixels than the printer can use.
 - [ ] 3.3.2 `normaliseDesign()`: a design with no `stock.W`/`stock.H` gets them from the nominal rule
       (`wMm * (dpi === 300 ? 12 : 8)`), and they are kept from then on. `labelDots()` returns the stored dots.
       New designs and presets size with `Kit.dpmm()`.

@@ -23,6 +23,31 @@ When the index disagrees with the collection listing the page SHALL rebuild it.
 - **WHEN** a design is saved from a laptop and the Designer is opened on a phone
 - **THEN** the phone SHALL list that design
 
+### Requirement: Deliberate saving
+The Designer SHALL write a design to the bridge only on Save, on leaving the editor view and before a print, and
+SHALL show an "unsaved" mark between saves. A save that is refused or fails MUST keep the work in the page, say why
+and offer to try again.
+
+**Source**: `firmware/main/pages/designer.html` `persistDesign()`, `updateUnsaved()`
+
+#### Scenario: Dragging an element
+- **WHEN** the user drags an element across the label
+- **THEN** the page SHALL send the bridge no requests until the design is saved
+
+#### Scenario: Bridge busy printing
+- **WHEN** a save times out because the bridge is passing a job to the printer
+- **THEN** the page SHALL keep the design, show that it is unsaved and offer to save again
+
+### Requirement: Images stored at print size
+An imported image SHALL be scaled down, before it is stored, to no more than `IMG_SS` (8) samples per printer dot
+of the box it is placed in. An image already smaller SHALL be stored as it is.
+
+**Source**: `firmware/main/pages/designer.html` `importImage()`, `IMG_SS`
+
+#### Scenario: Large logo
+- **WHEN** a 4000 pixel wide image is placed in a box 150 dots wide
+- **THEN** the stored image SHALL be no more than 1200 pixels wide
+
 ### Requirement: Design opened first
 On opening, the Designer SHALL open the most recently used design whose label matches the loaded stock, or the
 starter design when there is none.

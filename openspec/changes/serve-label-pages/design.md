@@ -256,6 +256,13 @@ Moves to `firmware/main/pages/cable.html` with its layout logic unchanged. Diffe
   removed. The starter is one text element on the stock the printer reports, or on 50 x 25 mm when nothing is
   reported. There are no seed stocks; when the printer reports a length no preset matches, the page offers to
   create a preset from the reported width and length.
+- The page is made light for a small server (added 2 December 2026 at the owner's request):
+  - Saving is deliberate (Save, leaving the editor, before a print), with an "unsaved" mark between, so dragging
+    an element does not write flash or queue requests. A failed save keeps the work and can be retried.
+  - Opening the Designer costs the page, the kit, one `/api/labels` call, the design index and one design.
+  - Imported images are scaled to the size they print at before they are stored.
+  - Fabric.js (two thirds of the page) is assessed for replacement by the page's own pointer handling at the start
+    of stage 3; if the editor's behaviour cannot be kept, it stays as a separately cached file. (call)
 - "Download design" and "open design file" stay, as the way to keep a copy, move a design between bridges and
   bring the owner's price tag across. A design file is complete in itself: elements, embedded images, the
   resolution it was drawn at, its label size in dots and its print settings (section 9).
