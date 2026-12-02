@@ -1,18 +1,19 @@
 ## MODIFIED Requirements
 
 ### Requirement: HTTP server configuration
-The bridge SHALL start one ESP-IDF HTTP server from `HTTPD_DEFAULT_CONFIG()` with these changes: `max_open_sockets` 4,
+The bridge SHALL start one ESP-IDF HTTP server from `HTTPD_DEFAULT_CONFIG()` with these changes: `max_open_sockets` 8,
 `stack_size` 8192 bytes, `lru_purge_enable` true, `max_uri_handlers` 32 and `uri_match_fn` set to
 `httpd_uri_match_wildcard`. All other fields keep the ESP-IDF defaults (as read in ESP-IDF 6.1), so the server
-listens on TCP port 80. If `httpd_start` fails the bridge MUST log "HTTP server failed to start" and register no
+listens on TCP port 80. `CONFIG_LWIP_MAX_SOCKETS` SHALL be 20, to leave room for the server's connections and its
+three internal sockets beside the bridge's other sockets. If `httpd_start` fails the bridge MUST log "HTTP server failed to start" and register no
 handlers.
 
-**Source**: `firmware/main/web.c` `web_start()`; `HTTPD_DEFAULT_CONFIG` in ESP-IDF's `esp_http_server.h` (in 6.1: `.server_port = 80`, `.stack_size = 4096`, `.task_priority = tskIDLE_PRIORITY+5`)
+**Source**: `firmware/main/web.c` `web_start()`; `firmware/sdkconfig.defaults` `CONFIG_LWIP_MAX_SOCKETS`; `HTTPD_DEFAULT_CONFIG` in ESP-IDF's `esp_http_server.h` (in 6.1: `.server_port = 80`, `.stack_size = 4096`, `.task_priority = tskIDLE_PRIORITY+5`)
 
 #### Scenario: Fifth connection
-- **GIVEN** four clients hold open connections to port 80
-- **WHEN** a fifth client connects
-- **THEN** the server SHALL close the least recently used of the four (LRU purge) and serve the new one
+- **GIVEN** eight clients hold open connections to port 80, the limit
+- **WHEN** one more client connects
+- **THEN** the server SHALL close the least recently used of the eight (LRU purge) and serve the new one
 
 #### Scenario: Handler registration fails
 - **WHEN** `httpd_register_uri_handler` fails for one route
@@ -41,7 +42,7 @@ get HTTP 404 with the text "not found".
 ### Requirement: Status page contents
 `GET /status` off the access point SHALL serve the Status page: a Printer table (Printer, Language, Status, Serial
 link), a Bridge table (Wi-Fi, Access point, Address, IPv6, Print client, Jobs, Bytes, Remote log, Chip temperature,
-Uptime, Firmware), and the printer configuration. It MUST offer no setting changes; its only button re-reads the
+Memory, Uptime, Firmware), and the printer configuration. It MUST offer no setting changes; its only button re-reads the
 configuration with `?refresh=1`. `GET /` is specified in label-pages (Page chosen for the root address). The
 navigation of the Status, Printer and Bridge pages SHALL start with a Labels link to `/`.
 

@@ -189,8 +189,15 @@ in stage 2.
 **Produces:** handlers `store_get`, `store_put`, `store_delete` on `/api/store/*`; `store_erase_post` on
 `/store_erase`; `store_unavailable(req)`; `send_store_section(req)` on the Bridge page; `#define STORE_CHUNK 1024`.
 
-- [ ] 1.5.1 In `web_start()`: `cfg.max_uri_handlers = 32; cfg.uri_match_fn = httpd_uri_match_wildcard;`. Build,
-      flash by OTA to the bench bridge and confirm `GET /printerx` is still 404 and every existing page still loads.
+- [ ] 1.5.1 In `web_start()`: `cfg.max_uri_handlers = 32; cfg.uri_match_fn = httpd_uri_match_wildcard;
+      cfg.max_open_sockets = 8;`, and `CONFIG_LWIP_MAX_SOCKETS=20` in `sdkconfig.defaults` (delete
+      `firmware/sdkconfig` so the default takes effect). Build, flash by OTA to the bench bridge and confirm
+      `GET /printerx` is still 404 and every existing page still loads.
+- [ ] 1.5.1a Bench: read `heap` from `/api/status` when idle, then run eight clients loading pages at once
+      (`for i in 1 2 3 4 5 6 7 8; do (for j in 1 2 3 4 5 6; do for u in / /printer /bridge /api/printer_config; do
+      curl -s -m 10 -o /dev/null $B$u; done; done) & done; wait`) and read it again. Baseline with four
+      connections on 76249bd: 232 KB free, lowest 194 KB. Expected: `heap.min` stays above 100 KB. If it does not,
+      set the limit to 6 and say so.
 - [ ] 1.5.2 `store_get`: guard order `on_ap`, `host_allowed`, store state (503), name check (400). A collection
       path lists `{"items":[{"id","size"}],"free","total"}` skipping `*.tmp`; an item path streams the file with
       `Cache-Control: no-store` and `application/octet-stream`, or 404.

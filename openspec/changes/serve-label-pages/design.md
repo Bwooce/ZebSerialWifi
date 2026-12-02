@@ -152,6 +152,12 @@ No `storage` partition (old table), or a failed mount (section 2):
 - The page table (`label_pages.c`) is the single list of label pages: `{slug, title, general}`. `general` is true
   for the Designer only. `GET /api/labels` returns it, and the kit builds the Labels menu from it. Adding a page is a
   file in `pages/`, a line in `CMakeLists.txt` and a line in this table.
+- The server's connection limit goes from 4 to 8 and `CONFIG_LWIP_MAX_SOCKETS` from 16 to 20. One browser loading
+  the Designer uses four or more connections, so four let a second person in only by evicting the first. Measured
+  on the bench bridge on 2 December 2026 (firmware 76249bd, the Status page's Memory row): 232 KB free when idle,
+  194 KB at the lowest with four clients loading pages at once, largest free block 216 KB. Four busy connections
+  cost about 38 KB, so eight leave well over 100 KB. The single server task stays: requests still run one at a
+  time, and a print job still holds up other pages until it has drained. A print queue is not part of this change.
 - `web_start()` sets `uri_match_fn` to the wildcard matcher and raises `max_uri_handlers` from 24 to 32. Handlers
   go from 22 to 30: `/status`, `/labels/*`, three for `/api/store/*`, `GET` and `POST` on `/api/labels`, and
   `/store_erase`.
