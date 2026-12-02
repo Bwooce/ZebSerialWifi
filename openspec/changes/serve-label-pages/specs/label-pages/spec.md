@@ -31,7 +31,7 @@ point.
 HTML SHALL be sent with `Cache-Control: no-cache`. Scripts SHALL be sent with
 `Cache-Control: max-age=31536000, immutable`, and pages SHALL request them with the firmware version in the query.
 
-**Source**: `firmware/main/web.c` `labels_get()`; `firmware/main/pages/kit.js` `Kit.version`
+**Source**: `firmware/main/web.c` `labels_get()`; `firmware/main/pages/kit.js` `Kit.state.version`
 
 #### Scenario: Script after an update
 - **WHEN** new firmware is running and a page requests `/labels/kit.js?v=<new version>`
