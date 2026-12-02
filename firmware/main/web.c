@@ -595,28 +595,39 @@ static void label_reading_get(label_reading_t *r)
     free(hh);
 }
 
-/* The page the root address opens for this reading; *len_dmm is the label length in 0.1 mm, 0 for no reading. */
-static const label_page_t *home_page_for(const label_reading_t *r, int *len_dmm)
+/* True when the slug is in the page table and its file is served under /labels/ */
+static bool label_page_served(const char *slug);
+
+/* Label length of a reading in 0.1 mm; 0 for no reading or no decodable length */
+static int reading_len_dmm(const label_reading_t *r)
 {
-    int len = r->have ? label_len_dmm(r->length_dots, r->dpmm) : 0;
-    *len_dmm = len;
-    const label_page_t *page = NULL;
+    return r->have ? label_len_dmm(r->length_dots, r->dpmm) : 0;
+}
+
+/* The page the root address opens for this reading: the recorded page for its label length when that page is served,
+ * else the general page. */
+static const label_page_t *home_page_for(const label_reading_t *r)
+{
+    int len = reading_len_dmm(r);
     if (len > 0) {
         label_last_t t;
         memset(&t, 0, sizeof(t));
-        label_last_get(&t);
-        const char *slug = label_last_match(&t, len);
-        page = slug != NULL ? label_page_find(slug) : NULL;
+        if (label_last_get(&t) == ESP_OK) {
+            const char *slug = label_last_match(&t, len);
+            if (slug != NULL && label_page_served(slug)) {
+                return label_page_find(slug);
+            }
+        }
     }
-    return page != NULL ? page : label_page_general();
+    return label_page_general();
 }
 
 /* The page the root address opens now, from the cached reading. The one place that chooses it. */
-static const label_page_t *home_page(int *len_dmm)
+static const label_page_t *home_page(void)
 {
     label_reading_t r;
     label_reading_get(&r);
-    return home_page_for(&r, len_dmm);
+    return home_page_for(&r);
 }
 
 static esp_err_t root_get(httpd_req_t *req)
@@ -627,8 +638,7 @@ static esp_err_t root_get(httpd_req_t *req)
     if (!host_allowed(req)) {
         return cross_site(req);
     }
-    int len_dmm;
-    const label_page_t *page = home_page(&len_dmm);
+    const label_page_t *page = home_page();
     char location[LABEL_SLUG_MAX + 16];
     snprintf(location, sizeof(location), "/labels/%s", page->slug);
     httpd_resp_set_status(req, "302 Found");
@@ -903,6 +913,14 @@ static esp_err_t printer_config_get(httpd_req_t *req)
     return httpd_resp_sendstr_chunk(req, NULL);
 }
 
+/* A JSON piece did not fit: reply 500. Pieces are sized to fit, so this is a guard. When part of the reply has been
+ * sent already, the server closes the connection and the client sees a failed fetch, not broken JSON. */
+static esp_err_t labels_json_fail(httpd_req_t *req)
+{
+    ESP_LOGE(TAG, "labels JSON piece too long");
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "labels JSON too long");
+}
+
 /* GET /api/labels: the page table, the store and the cached printer reading. Never waits for the printer. */
 static esp_err_t labels_api_get(httpd_req_t *req)
 {
@@ -918,8 +936,8 @@ static esp_err_t labels_api_get(httpd_req_t *req)
     if (refreshing) {
         printer_link_request_config();
     }
-    int len_dmm;
-    const label_page_t *home = home_page_for(&r, &len_dmm);
+    const label_page_t *home = home_page_for(&r);
+    int len_dmm = reading_len_dmm(&r);
 
     const esp_app_desc_t *app = esp_app_get_description();
     char version_esc[sizeof(app->version) * 6];
@@ -930,18 +948,28 @@ static esp_err_t labels_api_get(httpd_req_t *req)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     char line[LABEL_SLUG_MAX * 6 + 40 * 6 + sizeof(version_esc) + 128];
-    snprintf(line, sizeof(line), "{\"version\":\"%s\",\"store\":\"%s\",\"refreshing\":%s,\"pages\":[", version_esc, store,
-             refreshing ? "true" : "false");
+    int ln = snprintf(line, sizeof(line), "{\"version\":\"%s\",\"store\":\"%s\",\"refreshing\":%s,\"pages\":[",
+                      version_esc, store, refreshing ? "true" : "false");
+    if (ln < 0 || ln >= (int)sizeof(line)) {
+        return labels_json_fail(req);
+    }
     httpd_resp_sendstr_chunk(req, line);
     size_t n;
     const label_page_t *pages = label_pages(&n);
+    int listed = 0;
     for (size_t i = 0; i < n; i++) {
+        if (!label_page_served(pages[i].slug)) {
+            continue;
+        }
         char slug[LABEL_SLUG_MAX * 6 + 1];
         char title[40 * 6 + 1];
         json_escape(pages[i].slug, slug, sizeof(slug));
         json_escape(pages[i].title, title, sizeof(title));
-        snprintf(line, sizeof(line), "%s{\"slug\":\"%s\",\"title\":\"%s\",\"general\":%s}", i ? "," : "", slug, title,
-                 pages[i].general ? "true" : "false");
+        int ln = snprintf(line, sizeof(line), "%s{\"slug\":\"%s\",\"title\":\"%s\",\"general\":%s}", listed++ ? "," : "",
+                          slug, title, pages[i].general ? "true" : "false");
+        if (ln < 0 || ln >= (int)sizeof(line)) {
+            return labels_json_fail(req);
+        }
         httpd_resp_sendstr_chunk(req, line);
     }
     char printer[192] = "null";
@@ -949,14 +977,20 @@ static esp_err_t labels_api_get(httpd_req_t *req)
         char media[2] = {r.media != 0 ? r.media : '\0', '\0'};
         char media_esc[8];
         json_escape(media, media_esc, sizeof(media_esc));
-        snprintf(printer, sizeof(printer),
+        int pn = snprintf(printer, sizeof(printer),
                  "{\"age_ms\":%lld,\"dpmm\":%d,\"true_dpmm\":%.3f,\"width_dots\":%d,\"length_dots\":%d,"
                  "\"length_dmm\":%d,\"media\":\"%s\"}",
                  (long long)r.age_ms, r.dpmm, zpl_true_dpmm(r.dpmm), r.width_dots, r.length_dots, len_dmm, media_esc);
+        if (pn < 0 || pn >= (int)sizeof(printer)) {
+            return labels_json_fail(req);
+        }
     }
     char home_esc[LABEL_SLUG_MAX * 6 + 1];
     json_escape(home->slug, home_esc, sizeof(home_esc));
-    snprintf(line, sizeof(line), "],\"printer\":%s,\"home\":\"%s\"}", printer, home_esc);
+    ln = snprintf(line, sizeof(line), "],\"printer\":%s,\"home\":\"%s\"}", printer, home_esc);
+    if (ln < 0 || ln >= (int)sizeof(line)) {
+        return labels_json_fail(req);
+    }
     httpd_resp_sendstr_chunk(req, line);
     return httpd_resp_sendstr_chunk(req, NULL);
 }
@@ -974,22 +1008,26 @@ static esp_err_t labels_api_post(httpd_req_t *req)
     if (!read_form(req, body)) {
         return ESP_FAIL;
     }
+    /* one byte more than a slug, so a too long field is seen and not cut; an encoded NUL (%00) must not hide trailing text, so it is refused */
     char slug[LABEL_SLUG_MAX + 2];
-    const label_page_t *page = NULL;
-    if (form_get(body, "used", slug, sizeof(slug))) {
-        page = label_page_find(slug);
-    }
-    if (page == NULL) {
+    if (strstr(body, "%00") != NULL || !form_get(body, "used", slug, sizeof(slug)) || strlen(slug) > LABEL_SLUG_MAX || !label_page_served(slug)) {
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unknown label page");
     }
-    int len_dmm;
-    (void)home_page(&len_dmm);  /* the cached length, read as the root address reads it */
+    label_reading_t r;
+    label_reading_get(&r);
+    int len_dmm = reading_len_dmm(&r);
     if (len_dmm > 0) {
         label_last_t t;
         memset(&t, 0, sizeof(t));
-        label_last_get(&t);
-        label_last_record(&t, len_dmm, page->slug);
-        label_last_put(&t);
+        esp_err_t err = label_last_get(&t);
+        if (err != ESP_OK && err != ESP_ERR_NOT_FOUND) {
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "cannot read the last-used table");
+        }
+        label_last_t next = t;
+        label_last_record(&next, len_dmm, slug);
+        if (memcmp(&next, &t, sizeof(t)) != 0) {
+            label_last_put(&next);
+        }
     }
     return httpd_resp_send(req, NULL, 0);
 }
@@ -2102,6 +2140,19 @@ static const label_file_t s_label_files[] = {
     {"designer", designer_html_gz_start, designer_html_gz_end, "text/html", true},
     {"kit.js", kit_js_gz_start, kit_js_gz_end, "application/javascript", false},
 };
+
+static bool label_page_served(const char *slug)
+{
+    if (label_page_find(slug) == NULL) {
+        return false;
+    }
+    for (size_t i = 0; i < sizeof(s_label_files) / sizeof(s_label_files[0]); i++) {
+        if (s_label_files[i].is_html && strcmp(s_label_files[i].name, slug) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /* GET /labels/<name>: a page file from flash, as stored (gzip). */
 static esp_err_t labels_get(httpd_req_t *req)
