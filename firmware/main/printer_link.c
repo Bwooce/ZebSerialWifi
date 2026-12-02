@@ -95,6 +95,16 @@ static uint8_t s_hh_buf[HH_BUF];
 /* last parsed ^HH configuration, under s_status_lock; s_cfg_time_us < 0 when there is none */
 static zpl_hh_t s_cfg;
 static int64_t s_cfg_time_us = -1;
+/*
+ * The link task reads the configuration by itself: s_cfg_wanted is set after detection, after the head closes and by
+ * printer_link_request_config(), and s_cfg_why names the first reason for the log. s_cfg_after_us is touched by the
+ * link task only.
+ */
+static volatile bool s_cfg_wanted;
+static const char *s_cfg_why = "on request";
+static int64_t s_cfg_after_us;
+/* link wait for an automatic read: a print job keeps the link, and the read then waits until it is free */
+#define CFG_READ_WAIT_MS 50
 static volatile uint32_t s_target_baud = 115200;
 static bool s_started;
 /* TX ring free space right after driver install, i.e. what "empty" reads as (less than TX_BUF: item headers) */
@@ -222,6 +232,12 @@ static bool probe_hs(void)
         return false;
     }
     xSemaphoreTake(s_status_lock, portMAX_DELAY);
+    if (s_hs_valid && s_hs.head_up && !hs.head_up) {
+        /* roll or ribbon changed: read the configuration once a calibration on head close has finished */
+        s_cfg_wanted = true;
+        s_cfg_why = "after the head closed";
+        s_cfg_after_us = esp_timer_get_time() + (int64_t)CFG_SETTLE_MS * 1000;
+    }
     s_hs = hs;
     s_hs_valid = true;
     s_hs_time_us = esp_timer_get_time();
@@ -758,6 +774,19 @@ static void link_task(void *arg)
          * or replaced is still found: one that was only asleep answers, and
          * the timer stops again.
          */
+        /* the link is free here: read the configuration if one is wanted, never ahead of a print job */
+        if (s_cfg_wanted && now >= s_cfg_after_us && s_detected && s_lang != ZPL_LANG_OTHER && printer_link_tx_idle()) {
+            const char *why = s_cfg_why;
+            s_cfg_wanted = false;  /* before the read, so a request that arrives during it is kept */
+            esp_err_t err = printer_link_refresh_config(pdMS_TO_TICKS(CFG_READ_WAIT_MS));
+            if (err == ESP_ERR_TIMEOUT) {
+                s_cfg_wanted = true;  /* link busy: not attempted yet */
+            } else {
+                ESP_LOGI(TAG, "configuration read %s: %s", why, err == ESP_OK ? "done" : esp_err_to_name(err));
+            }
+            s_cfg_why = "on request";
+            now = esp_timer_get_time();
+        }
         bool due = s_detected && s_sleeps && s_answering
                        ? s_status_wanted && now - last_poll_us >= (int64_t)SLEEPY_MIN_POLL_MS * 1000
                        : now >= next_us;
@@ -771,6 +800,11 @@ static void link_task(void *arg)
             s_redetect = false;
             detect();
             poll_fails = 0;
+            if (s_detected && s_lang != ZPL_LANG_OTHER) {
+                s_cfg_wanted = true;
+                s_cfg_why = "after detection";
+                s_cfg_after_us = 0;
+            }
             int64_t finish = esp_timer_get_time();
             next_us = finish + (int64_t)(s_detected ? POLL_INTERVAL_MS : SCAN_RETRY_MS) * 1000;
             last_poll_us = finish;
@@ -987,6 +1021,11 @@ static bool drain_tx(uint32_t timeout_ms)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     return true;
+}
+
+void printer_link_request_config(void)
+{
+    s_cfg_wanted = true;
 }
 
 esp_err_t printer_link_refresh_config(TickType_t wait)

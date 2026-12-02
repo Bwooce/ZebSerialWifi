@@ -92,6 +92,15 @@ void printer_link_request_redetect(void);
  */
 esp_err_t printer_link_refresh_config(TickType_t wait);
 
+/* Settle time after the head closes before the link task reads the configuration. */
+#define CFG_SETTLE_MS 5000
+
+/*
+ * Ask the link task to read the configuration when the link is next free. Only sets a flag: returns at once and
+ * does not take the link.
+ */
+void printer_link_request_config(void);
+
 /* Copy of the cached configuration and its age; false if none is cached. */
 bool printer_link_get_config(zpl_hh_t *out, int64_t *age_ms);
 
