@@ -274,9 +274,10 @@ Moves to `firmware/main/pages/cable.html` with its layout logic unchanged. Diffe
 - The page is made light for a small server (added 2 December 2026 at the owner's request):
   - Saving is deliberate (Save, leaving the editor, before a print), with an "unsaved" mark between, so dragging
     an element does not write flash or queue requests. A failed save keeps the work and can be retried.
-  - Opening the Designer costs nine requests with a store that is ready, at most three at once: the page, the kit,
-    `/api/labels` with `/api/status`, `stocks/all`, then `page-designer/settings`, `page-designer/rows` and
-    `designs/index` together, then one design. With no index it adds the listing and a read of each design not in it.
+  - Opening the Designer costs nine requests with a store that is ready and a design saved, at most three at once:
+    the page, the kit, `/api/labels` with `/api/status`, `stocks/all`, then `page-designer/settings`,
+    `page-designer/rows` and `designs/index` together, then one design. With no index it adds the listing and a read
+    of each design not in it.
   - Imported images are scaled down before they are stored, to no more than 8 pixels per printer dot each way
     (`IMG_SS`).
   - Fabric.js (two thirds of the page) is gone. It was assessed at the start of stage 3 and replaced by the page's own

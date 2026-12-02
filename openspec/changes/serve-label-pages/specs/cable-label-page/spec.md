@@ -101,9 +101,10 @@ compressed form (label-pages, Compressed bitmaps).
 - **WHEN** a bitmap row equals the previous row
 - **THEN** it SHALL be encoded as ":"
 
-#### Scenario: Same job as before the kit held the compressor
-- **WHEN** the cable page prints a label with no continuous preset loaded
-- **THEN** the format SHALL be byte for byte what the page sent when it held its own compressor
+#### Scenario: Compressed data in the format
+- **GIVEN** no stock preset is loaded and a bitmap whose rows are `FF00` and `00FF`
+- **WHEN** the page builds its format
+- **THEN** the format SHALL hold `^LH0,0^MNY^FO0,0^GFA,4,4,2,HF,H0HF^FS`
 
 #### Scenario: No preset loaded
 - **WHEN** no stock preset matches the loaded labels
