@@ -1,6 +1,7 @@
 #pragma once
 /* Persistent settings in NVS namespace "zebserial". */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -106,3 +107,8 @@ uint32_t settings_get_baud(void);
 uint32_t settings_get_baud_cap(const char *model);
 esp_err_t settings_set_baud_cap(const char *model, uint32_t cap);
 esp_err_t settings_set_baud(uint32_t baud);
+
+/* One blob under a key. settings_read_blob sets *len to the stored size; ESP_ERR_NVS_NOT_FOUND when absent, and
+ * ESP_ERR_NVS_INVALID_LENGTH when it does not fit *len on entry. */
+esp_err_t settings_read_blob(const char *key, void *buf, size_t *len);
+esp_err_t settings_write_blob(const char *key, const void *buf, size_t len);

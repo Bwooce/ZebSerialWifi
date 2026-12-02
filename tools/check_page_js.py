@@ -6,14 +6,17 @@ Checks:
     joined, their escapes decoded and a surrounding <script>...</script> stripped;
   - any other run of adjacent string literals in web.c that holds a whole <script>...</script> (such as the OTA
     upload script), as long as it has no printf conversion in it;
-  - the inline <script> body of tools/cable-labels.html.
+  - the inline <script> bodies of every firmware/main/pages/*.html, and the whole of every other *.js there except
+    *.min.js (vendored code is not ours to check);
+  - the inline <script> body of any file given with --html.
 
 Scripts built at run time with snprintf (send_ui_script) cannot be checked here.
 
-Usage: tools/check_page_js.py [--web-c PATH] [--html PATH]
+Usage: tools/check_page_js.py [--web-c PATH] [--pages DIR] [--html PATH]...
 Exits 1 if node reports a syntax error, or if fewer scripts are found than expected (a parsing fault must not pass).
 """
 import argparse
+import glob
 import os
 import re
 import subprocess
@@ -23,6 +26,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MIN_WEB_C_ARRAYS = 1  # STATUS_SCRIPT
 MIN_HTML_SCRIPTS = 1
+PAGES_DIR = os.path.join(ROOT, "firmware/main/pages")
 
 SIMPLE_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"', "?": "?",
                   "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
@@ -126,12 +130,27 @@ def web_c_scripts(path):
     return found
 
 
-def html_scripts(path):
+def html_scripts(path, required=True):
     src = open(path, encoding="utf-8").read()
     bodies = re.findall(r"<script>(.*?)</script>", src, re.S)
-    if len(bodies) < MIN_HTML_SCRIPTS:
+    if required and len(bodies) < MIN_HTML_SCRIPTS:
         sys.exit(f"{path}: found {len(bodies)} inline scripts, expected at least {MIN_HTML_SCRIPTS}")
     return [(f"{show(path)} script {k + 1}", b) for k, b in enumerate(bodies)]
+
+
+def pages_scripts(pages_dir):
+    """Inline scripts of the page HTML files (a page may have none, as long as it loads a checked file) and the
+    whole of each .js file, except the vendored *.min.js."""
+    found = []
+    htmls = sorted(glob.glob(os.path.join(pages_dir, "*.html")))
+    jss = sorted(f for f in glob.glob(os.path.join(pages_dir, "*.js")) if not f.endswith(".min.js"))
+    if not htmls or not jss:
+        sys.exit(f"{pages_dir}: expected at least one .html and one .js page file")
+    for path in htmls:
+        found += html_scripts(path, required=False) or [(f"{show(path)} (no inline script)", "")]
+    for path in jss:
+        found.append((show(path), open(path, encoding="utf-8").read()))
+    return found
 
 
 def show(path):
@@ -154,9 +173,12 @@ def node_error(stderr):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--web-c", default=os.path.join(ROOT, "firmware/main/web.c"))
-    ap.add_argument("--html", default=os.path.join(ROOT, "tools/cable-labels.html"))
+    ap.add_argument("--pages", default=PAGES_DIR)
+    ap.add_argument("--html", action="append", default=[], help="another HTML file to check by hand")
     args = ap.parse_args()
-    scripts = web_c_scripts(args.web_c) + html_scripts(args.html)
+    scripts = web_c_scripts(args.web_c) + pages_scripts(args.pages)
+    for path in args.html:
+        scripts += html_scripts(path)
     fails = 0
     with tempfile.TemporaryDirectory() as tmp:
         for k, (name, js) in enumerate(scripts):

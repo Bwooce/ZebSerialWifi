@@ -16,6 +16,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "lwip/sockets.h"
+#include "label_pages.h"
 #include "netcfg.h"
 #include "ota.h"
 #include "printer_link.h"
@@ -1909,6 +1910,51 @@ static esp_err_t icon_get(httpd_req_t *req)
     return httpd_resp_send(req, (const char *)start, end - start);
 }
 
+/* Label pages and their script, gzipped at build time from firmware/main/pages/ (see CMakeLists.txt) */
+extern const uint8_t designer_html_gz_start[] asm("_binary_designer_html_gz_start");
+extern const uint8_t designer_html_gz_end[] asm("_binary_designer_html_gz_end");
+extern const uint8_t kit_js_gz_start[] asm("_binary_kit_js_gz_start");
+extern const uint8_t kit_js_gz_end[] asm("_binary_kit_js_gz_end");
+
+typedef struct {
+    const char *name;
+    const uint8_t *start;
+    const uint8_t *end;
+    const char *type;
+    bool is_html;
+} label_file_t;
+
+/* HTML names carry no extension. "cable" joins when its page is added. */
+static const label_file_t s_label_files[] = {
+    {"designer", designer_html_gz_start, designer_html_gz_end, "text/html", true},
+    {"kit.js", kit_js_gz_start, kit_js_gz_end, "application/javascript", false},
+};
+
+/* GET /labels/<name>: a page file from flash, as stored (gzip). */
+static esp_err_t labels_get(httpd_req_t *req)
+{
+    if (on_ap(req)) {
+        return to_setup_page(req);
+    }
+    if (!host_allowed(req)) {
+        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "forbidden");
+    }
+    const char prefix[] = "/labels/";
+    const char *name = req->uri + sizeof(prefix) - 1;
+    size_t nlen = strcspn(name, "?");
+    for (size_t i = 0; i < sizeof(s_label_files) / sizeof(s_label_files[0]); i++) {
+        const label_file_t *f = &s_label_files[i];
+        if (strlen(f->name) != nlen || strncmp(f->name, name, nlen) != 0) {
+            continue;
+        }
+        httpd_resp_set_type(req, f->type);
+        httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+        httpd_resp_set_hdr(req, "Cache-Control", f->is_html ? "no-cache" : "max-age=31536000, immutable");
+        return httpd_resp_send(req, (const char *)f->start, f->end - f->start);
+    }
+    return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "not found");
+}
+
 static esp_err_t redetect_post(httpd_req_t *req)
 {
     if (on_ap(req)) {
@@ -2335,6 +2381,7 @@ void web_start(void)
         {.uri = "/api/store/*", .method = HTTP_PUT, .handler = store_put},
         {.uri = "/api/store/*", .method = HTTP_DELETE, .handler = store_delete},
         {.uri = "/store_erase", .method = HTTP_POST, .handler = store_erase_post},
+        {.uri = "/labels/*", .method = HTTP_GET, .handler = labels_get},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         esp_err_t err = httpd_register_uri_handler(server, &uris[i]);

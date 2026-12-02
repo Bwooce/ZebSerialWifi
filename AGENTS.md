@@ -11,7 +11,7 @@ constraints and conventions that every spec and change follows. Read both before
 | `firmware/` | ESP-IDF 6.1 project, target esp32c6. Sources in `firmware/main/`; the web pages and their JavaScript are C string literals in `web.c`. |
 | `firmware/test_host/` | Host unit tests for the pure parsers (no ESP-IDF needed). |
 | `tools/cable-labels.html` | Stand-alone page that prints cable flag labels through the bridge's `/pstprnt`. |
-| `tools/check_page_js.py` | Runs `node --check` on the page scripts in `web.c` and `cable-labels.html`. |
+| `tools/check_page_js.py` | Runs `node --check` on the page scripts in `web.c`, the inline scripts of `firmware/main/pages/*.html` and the `.js` files there (not `*.min.js`). |
 | `enclosure/` | OpenSCAD case model, `build.sh` (STLs, renders and gates), `controls.sh` (controls for the gates). See `enclosure/README.md`. |
 | `print/` | Bambu Studio CLI slicing for the case (Mac with Bambu Studio only). See `print/README.md`. |
 | `openspec/` | `specs/` is the behaviour as built, one capability per directory; `changes/` holds proposals, `changes/archive/` finished ones. |
@@ -28,7 +28,7 @@ changes. Report what you ran, and never claim a check you did not run.
 | OpenSpec | `npx -y @fission-ai/openspec@1.16.0 validate --all --strict` | any change under `openspec/` |
 | Host tests | `make -C firmware/test_host` (on Linux add `CC=clang`); must end "N checks, 0 failures" | any change to a parser in `firmware/main/` |
 | Firmware | `cd firmware && idf.py build`, with no warnings (warnings are errors) | any change under `firmware/` |
-| Page JavaScript | `python3 tools/check_page_js.py` | any change to `web.c` or `tools/cable-labels.html` |
+| Page JavaScript | `python3 tools/check_page_js.py` | any change to `web.c` or `firmware/main/pages/` |
 | Enclosure | `enclosure/build.sh` and `enclosure/controls.sh`, both with zero failures | any change under `enclosure/` |
 
 On the Mac the ESP-IDF toolchain is set up with `. ~/esp/esp-idf-v6.1/export.sh`, and OpenSCAD is

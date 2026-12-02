@@ -395,3 +395,30 @@ esp_err_t settings_clear_net(void)
     nvs_close(h);
     return err;
 }
+
+esp_err_t settings_read_blob(const char *key, void *buf, size_t *len)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_get_blob(h, key, buf, len);
+    nvs_close(h);
+    return err;
+}
+
+esp_err_t settings_write_blob(const char *key, const void *buf, size_t len)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(h, key, buf, len);
+    if (err == ESP_OK) {
+        err = nvs_commit(h);
+    }
+    nvs_close(h);
+    return err;
+}
