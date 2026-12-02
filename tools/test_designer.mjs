@@ -11,6 +11,11 @@ const page = readFileSync(new URL('../firmware/main/pages/designer.html', import
 const block = page.match(/\/\* geometry:begin \*\/([\s\S]*?)\/\* geometry:end \*\//);
 assert.ok(block, 'designer.html has no geometry:begin ... geometry:end block');
 const Geom = vm.runInNewContext("'use strict';\n" + block[1] + '\nGeom;', {});
+const dblock = page.match(/\/\* designs:begin \*\/([\s\S]*?)\/\* designs:end \*\//);
+assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
+const D = vm.runInNewContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, dotsPerMm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
+  designIdOk, makeDesignId, newStock, normaliseDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
+  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs });`, {});
 // objects made in the other context have its prototypes, so compare plain copies
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const same = (a, b) => assert.deepEqual(plain(a), b);
@@ -154,4 +159,170 @@ test('marquee: selects what it touches and nothing else', () => {
 test('union and rectFrom', () => {
   same(Geom.union([{ x: 10, y: 5, w: 10, h: 10 }, { x: 0, y: 12, w: 5, h: 20 }]), { x: 0, y: 5, w: 20, h: 27 });
   same(Geom.rectFrom({ x: 30, y: 4 }, { x: 10, y: 9 }), { x: 10, y: 4, w: 20, h: 5 });
+});
+
+
+// ---------------- designs: sizes in dots, files, the index, which design opens first ----------------
+const oldFile = (stock, more = {}) => JSON.stringify({ version: 1, id: 'd-old1', name: 'Price tag', stock, elements: [
+  { id: 'e1', type: 'text', name: 'Price', text: '$1', x: 4, y: 8, w: 100, h: 40, sizePt: 14 }], ...more });
+
+test('a file from the stand-alone page gets its dots by the nominal rule, once', () => {
+  // 24 x 27 mm at 203 dpi: 8 dots/mm gives 24 * 8 = 192 and 27 * 8 = 216
+  const r = D.parseDesignFile(oldFile({ wMm: 24, lMm: 27, dpi: 203, feed: 'normal' }));
+  assert.equal(r.ok, true);
+  same(D.labelDots(r.design), { W: 192, H: 216 });
+  assert.equal(r.design.stock.dpi, 203);
+  // at 300 dpi the rule is 12 dots/mm: 24 * 12 = 288, 27 * 12 = 324 (the old page printed it so)
+  same(D.labelDots(D.parseDesignFile(oldFile({ wMm: 24, lMm: 27, dpi: 300 })).design), { W: 288, H: 324 });
+  // no dpi field at all: 203
+  assert.equal(D.parseDesignFile(oldFile({ wMm: 24, lMm: 27 })).design.stock.dpi, 203);
+  // once there are dots they are kept, whatever the millimetres say
+  same(D.labelDots(D.parseDesignFile(oldFile({ wMm: 24, lMm: 27, dpi: 203, W: 191, H: 215 })).design), { W: 191, H: 215 });
+  // the millimetres are not kept in the design
+  assert.equal(D.parseDesignFile(oldFile({ wMm: 24, lMm: 27 })).design.stock.wMm, undefined);
+});
+
+test('millimetres come from dots at the true pitch', () => {
+  // 216 dots at 203 dpi: 216 * 25.4 / 203 = 27.0266 mm; 24 mm at 203 dpi is 24 * 203 / 25.4 = 191.8 -> 192 dots
+  assert.ok(Math.abs(D.dotsToMm(216, 203) - 27.0266) < 0.001);
+  assert.equal(D.mmToDots(24, 203), 192);
+  // 24 mm at 300 dpi is 24 * 300 / 25.4 = 283.46 -> 283 dots, not the nominal 288
+  assert.equal(D.mmToDots(24, 300), 283);
+  assert.equal(D.nominalDots(24, 300), 288);
+});
+
+test('a new design takes the printer\'s own dots, and the starter rule when there is no reading', () => {
+  same(D.newStock({ dpmm: 12, width_dots: 576, length_dots: 300 }), { W: 576, H: 300, dpi: 300, feed: 'normal' });
+  same(D.newStock({ dpmm: 8, width_dots: 832, length_dots: 1200 }), { W: 832, H: 1200, dpi: 203, feed: 'normal' });
+  // no reading: 50 x 25 mm at 8 dots/mm = 400 x 200
+  same(D.newStock(null), { W: 400, H: 200, dpi: 203, feed: 'normal' });
+  // dpmm 12 with no dots: 300 dpi, 50 x 25 mm at 12 dots/mm = 600 x 300
+  same(D.newStock({ dpmm: 12, width_dots: 0, length_dots: 0 }), { W: 600, H: 300, dpi: 300, feed: 'normal' });
+  // an unsupported resolution is not read as a size: the starter rule at 203 dpi
+  same(D.newStock({ dpmm: 24, width_dots: 1000, length_dots: 500 }), { W: 400, H: 200, dpi: 203, feed: 'normal' });
+});
+
+test('file validation refuses what is not a design and says so', () => {
+  const no = text => { const r = D.parseDesignFile(text); assert.equal(r.ok, false); assert.ok(r.why.startsWith('Not a label design file'), r.why); return r; };
+  no('{"name":"x","stock":{"wMm":24,"lMm":27}}');                          // no elements
+  no('{"stock":{"wMm":24,"lMm":27},"elements":{}}');                       // elements is not an array
+  no(oldFile({ wMm: 24, lMm: 27 }).slice(0, 60));                          // truncated
+  no('[]'); no('null'); no('42'); no('');
+  no(oldFile({ wMm: 24, lMm: 27 }, { format: 'something-else' }));
+  no(oldFile({ wMm: 24, lMm: 27 }, { fileVersion: 2 }));
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'script', x: 0 }] }));                  // unknown type
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'box', x: '12', y: 0, w: 5, h: 5 }] })); // a number as text
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'box', x: 0, y: 0, w: 1e9, h: 5 }] }));  // absurd size
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'text', x: 0, y: 0, w: 5, h: 5, text: 7 }] }));
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'image', x: 0, y: 0, w: 5, h: 5, src: 'https://example.com/a.png' }] }));
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'image', x: 0, y: 0, w: 5, h: 5, src: 'javascript:alert(1)' }] }));
+  no(JSON.stringify({ stock: { wMm: 'wide', lMm: 27 }, elements: [] }));
+  no(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: new Array(501).fill({ type: 'box', x: 0, y: 0, w: 1, h: 1 }) }));
+  const ok = D.parseDesignFile(JSON.stringify({ stock: { wMm: 24, lMm: 27 }, elements: [{ type: 'image', x: 0, y: 0, w: 5, h: 5, src: 'data:image/png;base64,AAAA' }] }));
+  assert.equal(ok.ok, true);
+});
+
+test('a design file keeps its text as data and gets a new id', () => {
+  const r = D.parseDesignFile(oldFile({ wMm: 24, lMm: 27 }).replace('"$1"', '"<img src=x onerror=alert(1)>"').replace('"e1"', '"a b<"'));
+  assert.equal(r.ok, true);
+  assert.equal(r.design.elements[0].text, '<img src=x onerror=alert(1)>');      // not changed here: the page escapes it where it shows it
+  assert.notEqual(r.design.id, 'd-old1');
+  assert.ok(D.designIdOk(r.design.id));
+  assert.match(r.design.elements[0].id, /^[A-Za-z0-9_-]{1,40}$/);                 // an element id that was not safe is replaced
+});
+
+test('download then open gives the same design', () => {
+  const d = D.normaliseDesign({ id: 'd-abc', name: 'Tag', stock: { W: 192, H: 216, dpi: 203, feed: 'rot180' }, elements: [
+    { id: 'e1', type: 'text', text: 'Hi', x: 1, y: 2, w: 30, h: 12 }, { id: 'e2', type: 'box', x: 5, y: 5, w: 20, h: 20, fill: true },
+    { id: 'e3', type: 'image', src: 'data:image/png;base64,AAAA', natW: 4, natH: 4, x: 0, y: 0, w: 8, h: 8 }] });
+  const file = JSON.stringify(D.designFile(d), null, 2);
+  const r = D.parseDesignFile(file);
+  assert.equal(r.ok, true);
+  const a = plain(d), b = plain(r.design);
+  delete a.id; delete b.id;
+  assert.deepEqual(b, a);
+  assert.equal(JSON.parse(file).format, 'zebserial-label-design');
+  assert.equal(JSON.parse(file).fileVersion, 1);
+});
+
+test('element ids are made unique and safe', () => {
+  let n = 0;
+  const d = D.normaliseDesign({ stock: { W: 100, H: 100 }, elements: [{ id: 'a', type: 'box' }, { id: 'a', type: 'box' }, { id: 'x y', type: 'box' }] }, { uid: () => 'u' + (++n) });
+  same(d.elements.map(e => e.id), ['a', 'u1', 'u2']);
+});
+
+test('design ids fit the store and avoid the index item', () => {
+  let c = 0;
+  const rnd = () => (c++ % 36) / 36 + 0.001;     // draws 0, 1, 2 ... -> letters a, b, c ...
+  assert.equal(D.makeDesignId([], rnd), 'd-abcdefgh');
+  assert.equal(D.makeDesignId(['d-abcdefgh'], rnd), 'd-ijklmnop');
+  assert.equal(D.designIdOk('index'), false);
+  assert.equal(D.designIdOk('d-1_X'), true);
+  assert.equal(D.designIdOk('a b'), false);
+  assert.equal(D.designIdOk(''), false);
+  assert.equal(D.designIdOk('x'.repeat(33)), false);
+  assert.equal(D.designIdOk('x'.repeat(32)), true);
+  assert.ok(D.designIdOk(D.makeDesignId()));
+});
+
+test('the index: cleaning, comparing with the listing, rebuilding', () => {
+  const e = (id, more = {}) => ({ id, name: id, dpi: 203, W: 100, H: 100, lastUsed: 1, ...more });
+  assert.equal(D.cleanIndex({}), null);
+  assert.equal(D.cleanIndex(null), null);
+  // bad dpi, the reserved id, a repeated id, no dots and a bad name are handled entry by entry
+  const c = D.cleanIndex([e('a'), e('b', { dpi: 150 }), e('index'), e('a'), e('c', { W: 0 }), e('d', { name: 5, lastUsed: -3 })]);
+  same(c.map(x => x.id), ['a', 'd']);
+  assert.equal(c[1].name, 'Untitled'); assert.equal(c[1].lastUsed, 0);
+  // index a, b; the bridge lists b, c
+  const m = D.indexMismatch(['b', 'c'], [e('a'), e('b')]);
+  same(m, { same: false, missing: ['c'], gone: ['a'] });
+  assert.equal(D.indexMismatch(['b', 'a'], [e('a'), e('b')]).same, true);
+  // rebuilt: a is dropped, b stays, c is added from its body; d is missing but unreadable and so left out
+  const found = new Map([['c', e('c', { lastUsed: 0 })]]);
+  same(D.mergeIndex([e('a'), e('b')], ['b', 'c', 'd'], found).map(x => x.id), ['b', 'c']);
+  // the entry of a design
+  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300 } }, 7), { id: 'x', name: 'N', dpi: 300, W: 10, H: 20, lastUsed: 7 });
+});
+
+test('which design opens first', () => {
+  const e = (id, dpi, H, lastUsed) => ({ id, name: id, dpi, W: 100, H, lastUsed });
+  // A: 216 dots at 203 dpi = 27.03 mm; B: 300 dots at 300 dpi = 25.4 mm; C: 200 dots at 203 dpi = 25.02 mm
+  const idx = [e('A', 203, 216, 5), e('B', 300, 300, 9), e('C', 203, 200, 7)];
+  assert.equal(D.pickFirst(idx, 26), 'B');          // all within 2 mm: the most recently used
+  assert.equal(D.pickFirst(idx, 28.9), 'A');        // only A is within 2 mm (1.87)
+  assert.equal(D.pickFirst(idx, 29.5), null);       // A is 2.47 away, B 4.1, C 4.48: the starter
+  assert.equal(D.pickFirst(idx, 40), null);
+  assert.equal(D.pickFirst(idx, null), 'B');        // no reading: the most recently used
+  assert.equal(D.pickFirst([], 26), null);
+  assert.equal(D.pickFirst([], null), null);
+});
+
+test('the size an image is stored at', () => {
+  assert.equal(D.IMG_SS, 8);
+  // 4000 x 1000 px in a box 150 x 38 dots: at most 1200 x 304; the long side limits, scale 0.3 -> 1200 x 300
+  same(D.imageTarget(4000, 1000, 150, 38, 8), { w: 1200, h: 300, changed: true });
+  // already smaller than box x 8: kept as it is
+  same(D.imageTarget(100, 50, 150, 38, 8), { w: 100, h: 50, changed: false });
+  // a box that grew does not enlarge it
+  same(D.imageTarget(100, 50, 400, 200, 8), { w: 100, h: 50, changed: false });
+  // the tall side limits: 500 x 4000 in 60 x 100 dots -> max 480 x 800, scale min(0.96, 0.2) = 0.2 -> 100 x 800
+  same(D.imageTarget(500, 4000, 60, 100, 8), { w: 100, h: 800, changed: true });
+  // turned 90 degrees the box's height is along the image
+  same(D.imageBox({ rot: 90, w: 38, h: 150 }), { L: 150, A: 38 });
+  same(D.imageBox({ rot: 0, w: 38, h: 150 }), { L: 38, A: 150 });
+});
+
+test('stored size and the too-large sentence', () => {
+  assert.equal(D.utf8Len('aé€😀'), 1 + 2 + 3 + 4);
+  assert.equal(D.DESIGN_ITEM_MAX, 262144);
+  assert.equal(D.tooLargeSentence(300 * 1024), 'This design is too large to store (300 KB; the limit is 256 KB). Use smaller images or fewer of them.');
+});
+
+test('stored page settings are taken field by field', () => {
+  same(D.cleanPrefs(null), { grid: true, snap: true, oneBit: true, ox: 0, oy: 0, fit: { area: 'whole', margin: 1, trim: true, rotate: true } });
+  same(D.cleanPrefs({ grid: 'yes', snap: 1, oneBit: null, ox: 3.5, oy: 9999, fit: { area: 'diagonal', margin: 99, trim: 'no' } }),
+    { grid: true, snap: true, oneBit: true, ox: 0, oy: 0, fit: { area: 'whole', margin: 1, trim: true, rotate: true } });
+  same(D.cleanPrefs({ grid: false, ox: -7, oy: 12, fit: { area: 'left', margin: 2.5, trim: false } }),
+    { grid: false, snap: true, oneBit: true, ox: -7, oy: 12, fit: { area: 'left', margin: 2.5, trim: false, rotate: true } });
+  same(D.cleanPrefs([]), plain(D.cleanPrefs(null)));
 });

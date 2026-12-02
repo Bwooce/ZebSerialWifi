@@ -242,7 +242,7 @@ details.settings[open] summary svg { transform: rotate(90deg); }
 .tool:disabled { opacity: .4; cursor: default; }
 .design-menu { position: relative; }
 .design-menu > .btn { font-weight: 600; gap: 8px; }
-.design-menu .unsaved { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.unsaved-mark { font-size: 11px; line-height: 16px; color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 0 6px; }
 .menu { position: absolute; top: 32px; left: 0; min-width: 260px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); padding: 4px; z-index: 30; }
 .menu button { display: flex; width: 100%; align-items: center; gap: 8px; border: 0; background: none; text-align: left; padding: 6px 8px; border-radius: 4px; }
 .menu button:hover { background: var(--accent-soft); }
@@ -366,6 +366,13 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
 .stock-line .dot { margin-top: 5px; }
 .stock-line.bad { color: var(--err); }
 .stock-line .btn-link { font-size: inherit; }
+.modal { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 60; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.modal-card { background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius); box-shadow: var(--shadow); padding: 16px; width: min(720px, 100%); max-height: 85vh; overflow: auto; }
+.modal-card h2 { margin: 0 0 10px; font-size: 15px; }
+.dl-table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+.dl-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.dl-table .dl-name { font-weight: 500; word-break: break-word; }
+.dl-table .dl-act { text-align: right; white-space: nowrap; }
 .printer-facts { font-size: 12.5px; line-height: 1.6; color: var(--ink-2); }
 .printer-facts b { display: inline-block; min-width: 84px; font-weight: 500; color: var(--ink); }
 
@@ -474,7 +481,7 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
   <div class="toolbar" id="toolbar">
     <div class="design-menu" id="designMenu">
       <button class="btn btn-ghost" id="designMenuBtn" aria-haspopup="menu" aria-expanded="false">
-        <span id="designMenuName">Design</span><span class="unsaved hidden" id="unsavedDot" title="Changes not yet saved to a file"></span>
+        <span id="designMenuName">Design</span><span class="unsaved-mark hidden" id="unsavedDot" title="Not yet saved to the bridge">unsaved</span>
         <svg class="icon" style="width:12px;height:12px"><use href="#i-chevd"/></svg>
       </button>
       <div class="menu hidden" role="menu" id="designMenuList"></div>
@@ -501,7 +508,8 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
       <button class="tool" id="zoomIn" title="Zoom in (⌘+)"><svg class="icon"><use href="#i-plus"/></svg></button>
     </div>
     <div class="sep"></div>
-    <button class="btn" id="saveBtn" title="Save design as a .json file (⌘S)"><svg class="icon"><use href="#i-save"/></svg>Save</button>
+    <button class="btn" id="saveBtn" title="Save the design on the bridge (⌘S)"><svg class="icon"><use href="#i-save"/></svg>Save</button>
+    <button class="btn" id="downloadBtn" title="Download the design as a .json file">Download</button>
     <button class="btn btn-primary" id="usePrintBtn" title="Switch to Print with this design">Print…</button>
   </div>
 
@@ -574,7 +582,7 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
         <h3>Design</h3>
         <div class="stack">
           <div class="field"><label for="designName">Design name</label><input type="text" id="designName"></div>
-          <div class="muted" style="font-size:11.5px;line-height:1.45">Save writes <span class="num" id="designFileName"></span> to your Downloads. Designs are also kept in this browser as you edit; the file is the copy you can move or back up.</div>
+          <div class="muted" style="font-size:11.5px;line-height:1.45">Save keeps the design on the bridge. Download writes <span class="num" id="designFileName"></span> to your Downloads, a copy you can move or back up.</div>
         </div>
       </div>
       <div class="prop-footer">Changing the size keeps elements where they are; anything past the new edge is outlined in red until moved.</div>
@@ -606,6 +614,14 @@ textarea.fixed-text { height: auto; min-height: 28px; padding: 5px 8px; resize: 
   </footer>
 </main>
 
+<div class="modal hidden" id="designList" role="dialog" aria-label="Designs">
+  <div class="modal-card">
+    <h2>Designs</h2>
+    <table class="dl-table"><tbody id="dlRows"></tbody></table>
+    <p class="muted" id="dlUsage" style="font-size:12px"></p>
+    <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn" id="dlFile">Open design file…</button><button class="btn btn-primary" id="dlClose">Close</button></div>
+  </div>
+</div>
 <input type="file" id="openFile" accept=".json,application/json" class="hidden">
 <input type="file" id="imageFile" accept="image/png,image/jpeg,image/svg+xml,image/gif,image/webp" class="hidden">
 <script src="/labels/kit.js?v=@KIT_V@"></script>
@@ -620,73 +636,277 @@ const uid = () => 'e' + Math.random().toString(36).slice(2, 10);
 const clone = o => JSON.parse(JSON.stringify(o));
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// ---------- storage (every access guarded; the page must work without it) ----------
-const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
-  del(k) { try { localStorage.removeItem(k); } catch {} }
-};
-
-// ---------- units ----------
-const dotsPerMm = dpi => (dpi === 300 ? 12 : 8);              // Zebra heads: 203 dpi = 8 dots/mm, 300 dpi = 12
-const labelDots = d => ({ W: Math.round(d.stock.wMm * dotsPerMm(d.stock.dpi)), H: Math.round(d.stock.lMm * dotsPerMm(d.stock.dpi)) });
-const ptToDots = (pt, dpi) => pt * dpi / 72;
-const fmtMm = (dots, dpi) => (dots / dotsPerMm(dpi)).toFixed(2);
-
-// ---------- starter design ----------
-// A fresh bridge opens one text element on the label the printer reports, or on STARTER_W_MM x STARTER_L_MM at
-// 203 dpi when there is no reading. The size from a reading is in the design's nominal dots per mm (8 or 12), so
-// labelDots() gives back the printer's own width and length in dots.
+/* designs:begin */
+// The pure part of the design model, with no DOM and no kit: sizes in dots, normalising, design files, the index of
+// designs on the bridge, which design opens first, image sizes and stored page settings. tools/test_designer.mjs runs
+// this block on its own. A design is { id, name, stock: { W, H, dpi, feed, presetId }, elements }, W and H in dots.
+const IMG_SS = 8;                       // image samples per printer dot, as the renderer uses (SS)
+const IMG_JPEG_Q = 0.85;                // JPEG quality for a stored image that has no transparency
+const DESIGN_ITEM_MAX = 256 * 1024;     // the bridge's item limit (STORE_ITEM_MAX)
+const DESIGN_FORMAT = 'zebserial-label-design';
+const DESIGN_FILE_VERSION = 1;
+const DESIGN_FILE_MAX = 16 * 1024 * 1024;   // a file longer than this is not read
+const DESIGN_ELEMENTS_MAX = 500;
+const DESIGN_DOTS_MAX = 12000;          // a label side, in dots (1 m at 300 dpi)
+const ELEMENT_DOTS_MAX = 24000;         // an element's position or size, in dots
+const OPEN_FIRST_MM = 2;                // a design opens first when its length is this close to the loaded label's
 const STARTER_W_MM = 50;
 const STARTER_L_MM = 25;
-function starterDesign(printer) {
+const NOT_A_DESIGN = 'Not a label design file';
+const ELEMENT_TYPES = ['text', 'image', 'line', 'box'];
+const PREF_DEFAULTS = { grid: true, snap: true, oneBit: true, ox: 0, oy: 0,
+                        fit: { area: 'whole', margin: 1, trim: true, rotate: true } };
+const FIT_AREAS = ['whole', 'left', 'right', 'top', 'bottom', 'box'];
+
+// Dots per mm. The nominal rule (8 and 12) sizes a label from millimetres once, on import. The true pitch
+// (dpi / 25.4) turns dots into the millimetres the user sees and sizes new designs from them.
+const dotsPerMm = dpi => (dpi === 300 ? 12 : 8);
+const trueDpmm = dpi => dpi / 25.4;
+const dotsToMm = (dots, dpi) => dots / trueDpmm(dpi);
+const mmToDots = (mm, dpi) => Math.round(mm * trueDpmm(dpi));
+const nominalDots = (mm, dpi) => Math.round(mm * dotsPerMm(dpi));
+const labelDots = d => ({ W: d.stock.W, H: d.stock.H });
+const designMm = d => ({ w: dotsToMm(d.stock.W, d.stock.dpi), l: dotsToMm(d.stock.H, d.stock.dpi) });
+
+const designIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(id) && id !== 'index';
+// A new id the store accepts (letters, digits, hyphen, underscore, at most 32; "index" is the index item's), not in `taken`.
+function makeDesignId(taken, rnd) {
+  const r = rnd || Math.random, used = taken || [], A = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  for (let n = 0; ; n++) {
+    let id = 'd-';
+    for (let i = 0; i < 8; i++) id += A[Math.floor(r() * 36) % 36];
+    if (n > 20) id += n;
+    if (designIdOk(id) && used.indexOf(id) < 0) return id;
+  }
+}
+const elementIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
+
+// The size of a new design: the label the printer reports, in its own dots, at the resolution its dpmm names (8 is
+// 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM by the nominal rule at that resolution.
+function newStock(printer) {
   const p = printer || {};
-  const dpi = p.dpmm === 12 ? 300 : 203;                 // the resolution is taken from dpmm even when the size is missing
+  const dpi = p.dpmm === 12 ? 300 : 203;
   const known = (p.dpmm === 8 || p.dpmm === 12) && p.width_dots > 0 && p.length_dots > 0;
-  const stock = known ? { wMm: p.width_dots / p.dpmm, lMm: p.length_dots / p.dpmm, dpi, feed: 'normal' }
-                      : { wMm: STARTER_W_MM, lMm: STARTER_L_MM, dpi, feed: 'normal' };
-  const d = { id: 'd-starter', name: 'Starter', stock, elements: [] };
-  const { W, H } = labelDots(d), g = dotsPerMm(dpi), m = Math.min(2 * g, Math.floor(W / 8));
+  return known ? { W: p.width_dots, H: p.length_dots, dpi, feed: 'normal' }
+               : { W: nominalDots(STARTER_W_MM, dpi), H: nominalDots(STARTER_L_MM, dpi), dpi, feed: 'normal' };
+}
+
+const dotsOk = v => typeof v === 'number' && isFinite(v) && v >= 1 && v <= DESIGN_DOTS_MAX;
+const clampDots = v => Math.max(1, Math.min(DESIGN_DOTS_MAX, Math.round(v)));
+// env.uid: new element ids; env.match(wMm, lMm): the stock preset of a size, for stock.presetId. Both optional.
+function normaliseDesign(d, env) {
+  env = env || {};
+  const uid = env.uid || (() => 'e' + Math.random().toString(36).slice(2, 10));
+  if (!d || typeof d !== 'object' || !d.stock || typeof d.stock !== 'object' || !Array.isArray(d.elements)) throw new Error(NOT_A_DESIGN);
+  d.version = 1; d.id = designIdOk(d.id) ? d.id : makeDesignId(); d.name = String(d.name || 'Untitled').slice(0, 80);
+  const s = d.stock, dpi = +s.dpi === 300 ? 300 : 203;
+  // a design without dots gets them from millimetres by the nominal rule, once; they are kept from then on
+  const wMm = +s.wMm > 0 ? +s.wMm : STARTER_W_MM, lMm = +s.lMm > 0 ? +s.lMm : STARTER_L_MM;
+  d.stock = { W: dotsOk(+s.W) ? Math.round(+s.W) : clampDots(nominalDots(wMm, dpi)),
+              H: dotsOk(+s.H) ? Math.round(+s.H) : clampDots(nominalDots(lMm, dpi)),
+              dpi, feed: s.feed === 'rot180' ? 'rot180' : 'normal', presetId: s.presetId };
+  if (d.stock.presetId === undefined) {
+    const m = env.match ? env.match(dotsToMm(d.stock.W, dpi), dotsToMm(d.stock.H, dpi)) : null;
+    d.stock.presetId = m ? m.id : null;
+  }
+  const seen = new Set();
+  d.elements = d.elements.filter(e => e && ELEMENT_TYPES.includes(e.type)).map(e => {
+    const base = { id: e.id, name: e.name || e.type, x: 0, y: 0, w: 10, h: 10, rot: 0, hidden: false, locked: false };
+    const byType = {
+      text: { isVar: false, text: 'Text', varName: 'VALUE', varLabel: 'Value', format: 'text', prefix: '', suffix: '', sample: '', shrink: true,
+              font: 'Arial', sizePt: 10, stretchX: 1, stretchY: 1, weight: 400, align: 'left', threshold: 53.5 },
+      image: { src: '', fileName: '', natW: 1, natH: 1, threshold: 50, invert: false, keepAspect: true },
+      line: {}, box: { stroke: 2, fill: false }
+    }[e.type];
+    const el = Object.assign(base, byType, e);
+    if (!elementIdOk(el.id) || seen.has(el.id)) { do { el.id = uid(); } while (seen.has(el.id)); }
+    seen.add(el.id);
+    ['x', 'y', 'w', 'h'].forEach(k => el[k] = Math.round(+el[k] || 0));
+    el.w = Math.max(1, el.w); el.h = Math.max(1, el.h);
+    el.rot = [0, 90, 180, 270].includes(+el.rot) ? +el.rot : 0;
+    return el;
+  });
+  return d;
+}
+
+// ---- design files ----
+// The file is the design with a format marker and version. A file from the stand-alone page has neither, no dots
+// and mm sizes; it is recognised by its stock and elements and sized by normaliseDesign().
+function designFile(d) { return Object.assign({ format: DESIGN_FORMAT, fileVersion: DESIGN_FILE_VERSION }, JSON.parse(JSON.stringify(d))); }
+
+const NUM_KEYS = ['x', 'y', 'w', 'h', 'rot', 'fx', 'fy', 'sizePt', 'stretchX', 'stretchY', 'weight', 'threshold', 'stroke', 'natW', 'natH'];
+const STR_KEYS = ['id', 'name', 'text', 'varName', 'varLabel', 'format', 'prefix', 'suffix', 'sample', 'font', 'align', 'src', 'fileName'];
+const isNum = v => typeof v === 'number' && isFinite(v);
+// '' when the element is usable, otherwise what is wrong with it
+function elementFault(e, i) {
+  const at = 'element ' + (i + 1);
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return at + ' is not an object';
+  if (!ELEMENT_TYPES.includes(e.type)) return at + ' has an unknown type';
+  for (const k of NUM_KEYS) {
+    if (e[k] === undefined) continue;
+    if (!isNum(e[k])) return at + ' has a bad ' + k;
+    if (['x', 'y', 'w', 'h', 'fx', 'fy'].includes(k) && Math.abs(e[k]) > ELEMENT_DOTS_MAX) return at + ' has a ' + k + ' outside the label';
+    if (k === 'sizePt' && (e[k] < 1 || e[k] > 1000)) return at + ' has a bad type size';
+    if ((k === 'natW' || k === 'natH') && (e[k] < 1 || e[k] > 100000)) return at + ' has a bad image size';
+  }
+  for (const k of STR_KEYS) if (e[k] !== undefined && typeof e[k] !== 'string') return at + ' has a bad ' + k;
+  if (e.type === 'image' && e.src && !/^data:image\//i.test(e.src)) return at + ' has an image that is not an inline image';
+  return '';
+}
+// { ok: true, design } with a new id, or { ok: false, why }. Nothing is changed until this has said ok.
+function parseDesignFile(text, env) {
+  const no = detail => ({ ok: false, why: NOT_A_DESIGN + (detail ? ' (' + detail + ')' : '') + '.' });
+  if (typeof text !== 'string' || text.length > DESIGN_FILE_MAX) return no('too large');
+  let o;
+  try { o = JSON.parse(text); } catch { return no('not readable JSON'); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return no('');
+  if (o.format !== undefined && o.format !== DESIGN_FORMAT) return no('another kind of file');
+  if (o.fileVersion !== undefined && (!isNum(o.fileVersion) || o.fileVersion > DESIGN_FILE_VERSION)) return no('from a newer page');
+  if (!o.stock || typeof o.stock !== 'object' || Array.isArray(o.stock)) return no('no stock');
+  if (!Array.isArray(o.elements)) return no('no elements');
+  if (o.elements.length > DESIGN_ELEMENTS_MAX) return no('too many elements');
+  for (const k of ['wMm', 'lMm', 'W', 'H', 'dpi']) if (o.stock[k] !== undefined && !isNum(+o.stock[k])) return no('a bad label size');
+  if (o.name !== undefined && typeof o.name !== 'string') return no('a bad name');
+  for (let i = 0; i < o.elements.length; i++) { const f = elementFault(o.elements[i], i); if (f) return no(f); }
+  delete o.format; delete o.fileVersion; delete o.id;
+  try { return { ok: true, design: normaliseDesign(o, env) }; } catch { return no(''); }
+}
+
+// ---- the index of designs on the bridge: [{ id, name, dpi, W, H, lastUsed }] ----
+const indexEntry = (d, lastUsed) => ({ id: d.id, name: d.name, dpi: d.stock.dpi, W: d.stock.W, H: d.stock.H, lastUsed });
+// A stored index, entry by entry; anything unusable is dropped. null when it is not an array.
+function cleanIndex(raw) {
+  if (!Array.isArray(raw)) return null;
+  const out = [], seen = new Set();
+  for (const e of raw) {
+    if (!e || typeof e !== 'object' || !designIdOk(e.id) || seen.has(e.id)) continue;
+    if (!(e.dpi === 203 || e.dpi === 300) || !dotsOk(e.W) || !dotsOk(e.H)) continue;
+    seen.add(e.id);
+    out.push({ id: e.id, name: typeof e.name === 'string' ? e.name.slice(0, 80) : 'Untitled', dpi: e.dpi, W: e.W, H: e.H,
+               lastUsed: isNum(e.lastUsed) && e.lastUsed >= 0 ? e.lastUsed : 0 });
+  }
+  return out;
+}
+// listIds: the ids the bridge lists (without "index"). missing: listed but not in the index; gone: in the index only.
+function indexMismatch(listIds, index) {
+  const have = new Set(index.map(e => e.id)), listed = new Set(listIds);
+  const missing = listIds.filter(id => !have.has(id)), gone = index.filter(e => !listed.has(e.id)).map(e => e.id);
+  return { same: !missing.length && !gone.length, missing, gone };
+}
+// The repaired index: entries still listed, plus an entry for each missing design that could be read (found: id -> entry).
+function mergeIndex(index, listIds, found) {
+  const listed = new Set(listIds), out = index.filter(e => listed.has(e.id));
+  for (const id of listIds) if (found.has(id) && !out.some(e => e.id === id)) out.push(found.get(id));
+  return out;
+}
+// The design to open first: the most recently used whose length is within OPEN_FIRST_MM of the loaded label's, at the
+// design's own resolution; with no reading (lengthMm not a positive number) the most recently used; else null (the starter).
+function pickFirst(index, lengthMm) {
+  const sorted = index.slice().sort((a, b) => b.lastUsed - a.lastUsed);
+  if (!(lengthMm > 0)) return sorted.length ? sorted[0].id : null;
+  const hit = sorted.find(e => Math.abs(dotsToMm(e.H, e.dpi) - lengthMm) <= OPEN_FIRST_MM);
+  return hit ? hit.id : null;
+}
+
+// ---- stored size ----
+function utf8Len(s) {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1; else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c < 0xDC00) { n += 4; i++; } else n += 3;
+  }
+  return n;
+}
+const tooLargeSentence = bytes => `This design is too large to store (${Math.ceil(bytes / 1024)} KB; the limit is ${DESIGN_ITEM_MAX / 1024} KB). Use smaller images or fewer of them.`;
+// The box an image is drawn in, along and across its own width: turned 90 or 270 degrees, the box's height is along.
+const imageBox = el => (el.rot === 90 || el.rot === 270 ? { L: el.h, A: el.w } : { L: el.w, A: el.h });
+// The size an image is stored at: no more than IMG_SS samples per dot of its box on each side, the same shape, never
+// larger than it is. changed is false when it already fits.
+function imageTarget(natW, natH, L, A, ss) {
+  const maxW = Math.ceil(L * ss), maxH = Math.ceil(A * ss);
+  if (natW <= maxW && natH <= maxH) return { w: natW, h: natH, changed: false };
+  const k = Math.min(maxW / natW, maxH / natH);
+  return { w: Math.max(1, Math.round(natW * k)), h: Math.max(1, Math.round(natH * k)), changed: true };
+}
+
+// ---- page settings kept in page-designer/settings ----
+// Taken field by field: a value of the wrong type or outside its range is replaced by the default.
+function cleanPrefs(raw) {
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}, f = o.fit && typeof o.fit === 'object' ? o.fit : {};
+  const D = PREF_DEFAULTS, b = (v, d) => typeof v === 'boolean' ? v : d, n = (v, d, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : d;
+  return { grid: b(o.grid, D.grid), snap: b(o.snap, D.snap), oneBit: b(o.oneBit, D.oneBit),
+           ox: n(o.ox, 0, -500, 500), oy: n(o.oy, 0, -500, 500),
+           fit: { area: FIT_AREAS.includes(f.area) ? f.area : D.fit.area, margin: isNum(f.margin) && f.margin >= 0 && f.margin <= 50 ? f.margin : D.fit.margin,
+                  trim: b(f.trim, D.fit.trim), rotate: b(f.rotate, D.fit.rotate) } };
+}
+/* designs:end */
+
+const ptToDots = (pt, dpi) => pt * dpi / 72;
+const fmtMm = (dots, dpi) => dotsToMm(dots, dpi).toFixed(2);
+const nenv = () => ({ uid, match: (w, l) => Stocks.match(w, l) });
+
+// ---------- starter design ----------
+// A design nobody has saved yet: one text element on the label the printer reports, in the printer's own dots, or on
+// STARTER_W_MM x STARTER_L_MM at 203 dpi when there is no reading (see newStock()).
+function starterDesign(printer) {
+  const stock = newStock(printer), { W, H, dpi } = stock;
+  const d = { id: makeDesignId(Designs.ids()), name: 'Starter', stock, elements: [] };
+  const g = dotsPerMm(dpi), m = Math.min(2 * g, Math.floor(W / 8));
   const sizePt = 14, h = Math.max(1, Math.min(H, Math.round(ptToDots(sizePt, dpi) * 1.4)));
   d.elements.push({ id: 'el-text', type: 'text', name: 'Text', text: 'Label text', sizePt, align: 'center', shrink: true,
                     x: m, y: Math.round((H - h) / 2), w: Math.max(1, W - 2 * m), h });
-  return normaliseDesign(d);
+  return normaliseDesign(d, nenv());
 }
 
-// ---------- design store ----------
-// lp.designs = { id: { json, name, lastUsed, fileSaved } }
-const Designs = {
-  all() { return store.get('lp.designs', {}); },
-  list() { return Object.entries(this.all()).map(([id, v]) => ({ id, ...v })).sort((a, b) => b.lastUsed - a.lastUsed); },
-  load(id) { const r = this.all()[id]; if (!r) return null; try { return normaliseDesign(JSON.parse(r.json)); } catch { return null; } },
-  save(d, { touch = true, fileSaved } = {}) {
-    const all = this.all(); const prev = all[d.id] || {};
-    all[d.id] = { json: JSON.stringify(d), name: d.name, lastUsed: touch ? Date.now() : (prev.lastUsed || Date.now()),
-                  fileSaved: fileSaved === undefined ? !!prev.fileSaved && prev.json === JSON.stringify(d) : fileSaved };
-    // cap the list: keep the 12 most recently used
-    const ids = Object.keys(all).sort((a, b) => all[b].lastUsed - all[a].lastUsed);
-    ids.slice(12).forEach(k => delete all[k]);
-    store.set('lp.designs', all);
-  },
-  isFileSaved(id) { const r = this.all()[id]; return !!(r && r.fileSaved); },
-  remove(id) { const all = this.all(); delete all[id]; store.set('lp.designs', all); }
-};
-
 // ---------- label stock presets ----------
-// The page's own preset list, for sizing designs. What is loaded in the printer comes from the kit (task 3.4 moves the list there).
+// The page's own list, for sizing designs, kept in memory. What is loaded in the printer comes from the kit; task 3.4
+// moves the presets to Kit.stocks, where they are kept on the bridge.
 const Stocks = {
   // wMm × lMm is the PRINTABLE area (what designs are drawn on). pitchMm is gap-to-gap including any tail the
   // printer feeds but can't print on; offsetMm is where the printable area starts, measured from the top of the tag.
   seed: [{ id: 's-starter', name: `${STARTER_W_MM} × ${STARTER_L_MM} mm`, wMm: STARTER_W_MM, lMm: STARTER_L_MM, offsetMm: 0 }],
-  list() {
-    const l = store.get('lp.stocks', null);
-    return Array.isArray(l) && l.length ? l : this.seed.slice();
-  },
+  items: null,
+  list() { if (!this.items) this.items = this.seed.slice(); return this.items; },
   get(id) { return this.list().find(s => s.id === id) || null; },
-  match(wMm, lMm) { return this.list().find(s => Math.abs(s.wMm - wMm) < 0.01 && Math.abs(s.lMm - lMm) < 0.01) || null; },
-  save(s) { const l = this.list().filter(x => x.id !== s.id); l.push(s); l.sort((a, b) => a.name.localeCompare(b.name)); store.set('lp.stocks', l); },
-  remove(id) { const l = this.list().filter(x => x.id !== id); store.set('lp.stocks', l.length ? l : this.seed.slice()); }
+  // a design's millimetres come from its dots, so a preset matches within a dot of rounding
+  match(wMm, lMm) { return this.list().find(s => Math.abs(s.wMm - wMm) < 0.15 && Math.abs(s.lMm - lMm) < 0.15) || null; },
+  save(s) { const l = this.list().filter(x => x.id !== s.id); l.push(s); l.sort((a, b) => a.name.localeCompare(b.name)); this.items = l; },
+  remove(id) { const l = this.list().filter(x => x.id !== id); this.items = l.length ? l : this.seed.slice(); }
 };
+
+// ---------- page settings (page-designer/settings on the bridge) ----------
+// Grid, snap and 1-bit toggles, nudge and the image fit options. Read after the kit is up; nothing is
+// saved until the stored values have been read (a failed read leaves the settings unsaved this visit), and only
+// while the bridge can store. A save is a one-shot timer 500 ms after the last change.
+const PREF_COLL = 'page-designer', PREF_ITEM = 'settings', PREF_SAVE_MS = 500;
+const Pref = cleanPrefs(null);
+let prefsLoaded = false, prefsLoading = false, prefsTimer = null;
+function savePrefs() {
+  if (!prefsLoaded || Kit.state.store !== 'ready') return;
+  if (prefsTimer) clearTimeout(prefsTimer);
+  prefsTimer = setTimeout(flushPrefs, PREF_SAVE_MS);
+}
+function flushPrefs() {
+  prefsTimer = null;
+  if (!prefsLoaded || Kit.state.store !== 'ready') return;
+  Kit.store.put(PREF_COLL, PREF_ITEM, Pref).then(() => Kit.notice('prefsave', ''),
+    e => Kit.notice('prefsave', 'Settings not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')));
+}
+function loadPrefs() {
+  if (prefsLoaded || prefsLoading || Kit.state.store !== 'ready') return Promise.resolve();
+  prefsLoading = true;
+  return Kit.store.get(PREF_COLL, PREF_ITEM).then(raw => {
+    Object.assign(Pref, cleanPrefs(raw));
+    prefsLoaded = true;
+    Kit.notice('prefread', '');
+    applyPrefs();
+  }, () => {
+    Kit.notice('prefread', 'The saved settings could not be read, so settings are not saved. Use Check again to try once more.');
+  }).then(() => { prefsLoading = false; });
+}
+window.addEventListener('pagehide', () => { if (prefsTimer) { clearTimeout(prefsTimer); flushPrefs(); } });
+
 // ---------- the printer, as the kit read it ----------
 // The kit holds what the bridge reported. Reported 8 dots/mm is 203 dpi and 12 is 300 dpi; anything else is not supported.
 const DPI_OF_DPMM = { 8: 203, 12: 300 };
@@ -709,8 +929,8 @@ function checkFit(d) {
     why.push(`This design is ${d.stock.dpi} dpi and the printer is ${r.dpi} dpi.`);
   } else {
     const { W, H } = labelDots(d);
-    if (r.wDots && W > r.wDots) why.push(`The design is ${mmText(d.stock.wMm)} mm wide but the label in the printer prints ${mmText(r.wMm)} mm.`);
-    if (r.lDots && H > r.lDots) why.push(`The design is ${mmText(d.stock.lMm)} mm long but the label in the printer is ${mmText(r.lMm)} mm long.`);
+    if (r.wDots && W > r.wDots) why.push(`The design is ${mmText(designMm(d).w)} mm wide but the label in the printer prints ${mmText(r.wMm)} mm.`);
+    if (r.lDots && H > r.lDots) why.push(`The design is ${mmText(designMm(d).l)} mm long but the label in the printer is ${mmText(r.lMm)} mm long.`);
   }
   return { ok: !why.length, checked: true, why, r };
 }
@@ -736,29 +956,6 @@ function renderPrinterFacts() {
   $$('.printer-facts').forEach(e => { e.innerHTML = html; });
   const dot = $('#printerDot'); dot.className = 'dot' + (r && !r.dpi ? ' err' : st.level ? ' ' + st.level : '');
   $('#printerChip').title = st.text;
-}
-
-function normaliseDesign(d) {
-  if (!d || typeof d !== 'object' || !d.stock || !Array.isArray(d.elements)) throw new Error('Not a label design file');
-  d.version = 1; d.id = d.id || ('d-' + uid()); d.name = d.name || 'Untitled';
-  d.stock = Object.assign({ wMm: STARTER_W_MM, lMm: STARTER_L_MM, dpi: 203, feed: 'normal' }, d.stock);
-  d.stock.dpi = +d.stock.dpi === 300 ? 300 : 203;
-  if (d.stock.presetId === undefined) { const m = Stocks.match(+d.stock.wMm, +d.stock.lMm); d.stock.presetId = m ? m.id : null; }
-  d.elements = d.elements.filter(e => e && ['text', 'image', 'line', 'box'].includes(e.type)).map(e => {
-    const base = { id: e.id || uid(), name: e.name || e.type, x: 0, y: 0, w: 10, h: 10, rot: 0, hidden: false, locked: false };
-    const byType = {
-      text: { isVar: false, text: 'Text', varName: 'VALUE', varLabel: 'Value', format: 'text', prefix: '', suffix: '', sample: '', shrink: true,
-              font: 'Arial', sizePt: 10, stretchX: 1, stretchY: 1, weight: 400, align: 'left', threshold: 53.5 },
-      image: { src: '', fileName: '', natW: 1, natH: 1, threshold: 50, invert: false, keepAspect: true },
-      line: {}, box: { stroke: 2, fill: false }
-    }[e.type];
-    const el = Object.assign(base, byType, e);
-    ['x', 'y', 'w', 'h'].forEach(k => el[k] = Math.round(+el[k] || 0));
-    el.w = Math.max(1, el.w); el.h = Math.max(1, el.h);
-    el.rot = [0, 90, 180, 270].includes(+el.rot) ? +el.rot : 0;
-    return el;
-  });
-  return d;
 }
 
 // ---------- variables ----------
@@ -981,7 +1178,7 @@ function labelZpl(d, values, qty, nudge, offsetDots = 0) {
 
 // ---------- print position ----------
 // Nudge moves the print on the label. It belongs to the printer, not the design.
-const nudge = () => ({ x: store.get('ptp.ox', 0) | 0, y: store.get('ptp.oy', 0) | 0 });
+const nudge = () => ({ x: Pref.ox | 0, y: Pref.oy | 0 });
 
 /* ================= App shell + Print view ================= */
 
@@ -989,56 +1186,268 @@ const App = {
   design: null,          // the design currently open (both views share it)
   view: 'print',
   activeRow: 0,
+  onBridge: false,       // the open design is stored on the bridge (or, with no store, kept in memory)
+  dirty: false,          // it has changes that are not stored
+  rev: 0,                // counts changes, so a save knows whether more came while it was running
+  exported: false,       // the changes are in a downloaded file
 };
 
-// ---------- design lifecycle ----------
-function seedDesigns() {
-  if (!Designs.list().length) Designs.save(starterDesign(Kit.state.printer), { fileSaved: false });
+// ---------- designs on the bridge ----------
+// designs/<id> is one design; designs/index lists them (see indexEntry()). Nothing is written while a design is edited:
+// Save, leaving the editor, switching design and printing write it. The body is written first and the index second; an
+// index that falls behind is rebuilt from the listing. A bridge that cannot store keeps designs in memory for the session.
+const DESIGN_COLL = 'designs', INDEX_ITEM = 'index';
+const Designs = {
+  index: null,         // [{ id, name, dpi, W, H, lastUsed }], or null when it could not be read
+  stale: false,        // the index is known to differ from what is stored
+  error: '',
+  mem: new Map(),      // id -> design JSON, when the bridge cannot store designs
+  ready() { return Kit.state.store === 'ready'; },
+  ids() { return (this.index || []).map(e => e.id); },
+  // newest first; the open design is included even when it has not been saved yet
+  entries() {
+    const list = (this.index || []).slice();
+    if (App.design && !list.some(e => e.id === App.design.id)) list.push(indexEntry(App.design, Date.now()));
+    return list.sort((a, b) => b.lastUsed - a.lastUsed);
+  },
+  // Reads the index: one request. Only when there is none is the listing asked, in case designs exist without one.
+  async init() {
+    this.error = '';
+    if (!this.ready()) { this.index = this.index || []; return; }
+    try {
+      const raw = await Kit.store.get(DESIGN_COLL, INDEX_ITEM), idx = cleanIndex(raw);
+      this.index = idx || [];
+      if (raw !== null && (!idx || idx.length !== raw.length)) this.stale = true;
+      if (raw === null) {
+        const r = await Kit.store.list(DESIGN_COLL);
+        if (r.items.some(i => i.id !== INDEX_ITEM)) await this.reconcile(r);
+      }
+    } catch (e) { this.index = null; this.error = e && e.message ? e.message : 'The bridge did not answer.'; }
+  },
+  // Compares the index with the listing and repairs it: designs missing from it are read, entries without a body are
+  // dropped. Resolves the listing ({ items, free, total }).
+  async reconcile(listing) {
+    const r = listing || await Kit.store.list(DESIGN_COLL);
+    const ids = r.items.map(i => i.id).filter(designIdOk), idx = this.index || [], dec = indexMismatch(ids, idx);
+    if (!dec.same || this.stale || this.index === null) {
+      const found = new Map();
+      for (const id of dec.missing) { try { found.set(id, indexEntry(await this.read(id), 0)); } catch { /* unreadable: left out */ } }
+      await this.writeIndex(mergeIndex(idx, ids, found));
+    }
+    return r;
+  },
+  async read(id) {
+    if (!this.ready()) {
+      const j = this.mem.get(id);
+      if (!j) throw new Error('That design is no longer in memory.');
+      return normaliseDesign(JSON.parse(j), nenv());
+    }
+    const raw = await Kit.store.get(DESIGN_COLL, id);
+    if (raw === null) throw new Error('That design is no longer on the bridge.');
+    let d; try { d = normaliseDesign(raw, nenv()); } catch { throw new Error('That stored design is damaged.'); }
+    d.id = id;
+    return d;
+  },
+  async writeIndex(next) {
+    this.index = next;
+    try { await Kit.store.put(DESIGN_COLL, INDEX_ITEM, next); this.stale = false; } catch { this.stale = true; }   // the next rebuild repairs it
+  },
+  async save(d) {
+    if (this.index === null) await this.reconcile();
+    else if (this.stale) { try { await this.reconcile(); } catch { /* the body is written anyway */ } }
+    await Kit.store.put(DESIGN_COLL, d.id, d);
+    await this.writeIndex((this.index || []).filter(e => e.id !== d.id).concat(indexEntry(d, Date.now())));
+  },
+  stash(d) {
+    this.mem.set(d.id, JSON.stringify(d));
+    this.index = (this.index || []).filter(e => e.id !== d.id).concat(indexEntry(d, Date.now()));
+  },
+  async remove(id) {
+    if (!this.ready()) { this.mem.delete(id); this.index = (this.index || []).filter(e => e.id !== id); return; }
+    if (this.index === null) await this.reconcile();
+    await Kit.store.del(DESIGN_COLL, id);
+    await this.writeIndex((this.index || []).filter(e => e.id !== id));
+  },
+  // a print counts as a use
+  async touch(id) {
+    const e = (this.index || []).find(x => x.id === id);
+    if (!e) return;
+    e.lastUsed = Date.now();
+    if (this.ready()) await this.writeIndex(this.index);
+  }
+};
+
+const isUnsaved = () => !!App.design && (App.dirty || !App.onBridge);
+let unsavedShown = null;
+function updateUnsaved() {
+  const m = $('#unsavedDot'), u = isUnsaved();
+  if (m) m.classList.toggle('hidden', !u);
+  if (u !== unsavedShown && App.design) { unsavedShown = u; renderDesignSelect(); }   // the picker names the open design as unsaved
 }
-function openDesign(id) {
-  const d = Designs.load(id) || Designs.load(Designs.list()[0].id);
-  App.design = d;
-  store.set('lp.current', d.id);
-  Designs.save(d);                       // bump lastUsed
-  App.activeRow = 0;
-  return ensureAssets(d).then(() => { renderPrint(); if (typeof Editor !== 'undefined') Editor.load(d); });
+function markDirty() { App.dirty = true; App.rev++; App.exported = false; updateUnsaved(); }
+// leaving the page loses unsaved work, unless the bridge cannot store and the work is in a downloaded file
+window.addEventListener('beforeunload', e => { if (App.dirty && (Designs.ready() || !App.exported)) { e.preventDefault(); e.returnValue = ''; } });
+
+const dismissLink = kind => ` <button class="btn-link dismiss-notice" data-kind="${kind}">Dismiss</button>`;
+document.addEventListener('click', e => {
+  const x = e.target.closest('.dismiss-notice'); if (x) Kit.notice(x.dataset.kind, '');
+  if (e.target.closest('.try-save')) saveDesign({ explicit: true });
+});
+
+// One save at a time. Resolves true when the design is stored (or nothing needed storing).
+let saveChain = Promise.resolve(true);
+function saveDesign(o) {
+  const run = () => doSave(!!(o && o.explicit));
+  saveChain = saveChain.then(run, run);
+  return saveChain;
 }
-function persistDesign({ touch = false } = {}) {
-  Designs.save(App.design, { touch });
+async function doSave(explicit) {
+  const d = App.design;
+  if (!d) return true;
+  if (!Designs.ready()) {
+    Designs.stash(d);
+    if (explicit) Kit.notice('designsave', 'The bridge cannot store designs, so this one is kept only until the page is closed. Use Download design to keep it.' + dismissLink('designsave'));
+    return false;
+  }
+  if (!App.dirty && App.onBridge) return true;
+  const rev = App.rev;
+  try { await shrinkImages(d); } catch { /* an image that cannot be shrunk is stored as it is */ }
+  const bytes = utf8Len(JSON.stringify(d));
+  if (bytes > DESIGN_ITEM_MAX) { Kit.notice('designsave', esc(tooLargeSentence(bytes)) + dismissLink('designsave')); return false; }
+  try { await Designs.save(d); }
+  catch (e) {
+    Kit.notice('designsave', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.') + ' The design is kept in this page. <button class="btn-link try-save">Try again</button>');
+    return false;
+  }
+  Kit.notice('designsave', '');
+  if (App.design === d) { App.onBridge = true; if (App.rev === rev) App.dirty = false; updateUnsaved(); }
+  return true;
+}
+// before a print: write what changed, else count the print as a use. Printing goes ahead whatever the outcome.
+async function beforePrint() {
+  const d = App.design;
+  if (App.dirty || !App.onBridge) await saveDesign();
+  else if (Designs.ready()) { try { await Designs.touch(d.id); } catch { /* the index is repaired later */ } }
+}
+
+async function showDesign(d, { onBridge, dirty }) {
+  App.design = d; App.onBridge = onBridge; App.dirty = dirty; App.rev = 0; App.exported = false; App.activeRow = 0;
+  await ensureAssets(d);
+  renderPrint(); Editor.load(d);
   updateUnsaved();
 }
-function updateUnsaved() {
-  const saved = Designs.isFileSaved(App.design.id);
-  const dot = $('#unsavedDot'); if (dot) dot.classList.toggle('hidden', saved);
-}
-function downloadDesign() {
+// Store the open design before another replaces it. False when it could not be stored and the user keeps it.
+async function leaveCurrent() {
   const d = App.design;
-  const blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+  if (!d) return true;
+  if (!Designs.ready()) { if (App.dirty || Designs.mem.has(d.id)) Designs.stash(d); return true; }
+  if (!App.dirty) return true;
+  return (await saveDesign()) || confirm('This design could not be saved. Switch anyway and lose its changes?');
+}
+async function openById(id) {
+  if (App.design && id === App.design.id) return;
+  if (!(await leaveCurrent())) { renderDesignSelect(); return; }
+  let d;
+  try { d = await Designs.read(id); }
+  catch (e) { Designs.stale = true; Kit.notice('designs', esc(e.message) + dismissLink('designs')); renderDesignSelect(); return; }
+  await showDesign(d, { onBridge: Designs.ready(), dirty: false });
+}
+// a design made here (new, copy, from a file): not stored until it is saved
+async function openNew(d) {
+  if (!(await leaveCurrent())) return;
+  await showDesign(d, { onBridge: false, dirty: true });
+}
+const newDesignId = () => makeDesignId(Designs.ids().concat(App.design ? [App.design.id] : []));
+// the most recently used design that fits the loaded label, else the starter (which is not stored)
+async function openFirst() {
+  const pr = Kit.state.printer, len = pr && pr.length_dmm > 0 ? pr.length_dmm / 10 : null;
+  const id = Designs.index ? pickFirst(Designs.index, len) : null;
+  if (id) {
+    try { return await showDesign(await Designs.read(id), { onBridge: Designs.ready(), dirty: false }); }
+    catch { Designs.stale = true; }
+  }
+  return showDesign(starterDesign(pr), { onBridge: false, dirty: false });
+}
+async function deleteDesign(id) {
+  const e = Designs.entries().find(x => x.id === id);
+  if (!confirm(`Delete “${e ? e.name : 'this design'}”${Designs.ready() ? ' from the bridge' : ''}? A downloaded file is not affected.`)) return;
+  try { await Designs.remove(id); }
+  catch (err) { Kit.notice('designs', 'Not deleted: ' + esc(err && err.message ? err.message : 'the bridge refused.') + dismissLink('designs')); return; }
+  if (App.design && App.design.id === id) {
+    const next = pickFirst(Designs.index || [], null);
+    let d = null;
+    if (next) { try { d = await Designs.read(next); } catch { Designs.stale = true; } }
+    await showDesign(d || starterDesign(Kit.state.printer), { onBridge: !!d && Designs.ready(), dirty: false });
+  }
+  if (!$('#designList').classList.contains('hidden')) openListView();
+}
+
+// ---------- design files ----------
+const fileNameFor = d => (d.name || 'label').replace(/[\\/:*?"<>|]+/g, '-').trim() + '.json';
+async function downloadDesign() {
+  const d = App.design;
+  try { await shrinkImages(d); } catch { /* downloaded as it is */ }
+  const blob = new Blob([JSON.stringify(designFile(d), null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = fileNameFor(d);
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  Designs.save(d, { fileSaved: true });
-  updateUnsaved();
+  App.exported = true;
 }
-const fileNameFor = d => (d.name || 'label').replace(/[\\/:*?"<>|]+/g, '-').trim() + '.json';
 function openDesignFile() { const f = $('#openFile'); f.value = ''; f.click(); }
 $('#openFile').addEventListener('change', async e => {
   const file = e.target.files && e.target.files[0]; if (!file) return;
+  const refuse = why => Kit.notice('designfile', esc(`Couldn't open ${file.name}. ${why}`) + dismissLink('designfile'));
+  if (file.size > DESIGN_FILE_MAX) { refuse(NOT_A_DESIGN + ' (too large).'); return; }
+  let text;
+  try { text = await file.text(); } catch { refuse('The file could not be read.'); return; }
+  const r = parseDesignFile(text, nenv());
+  if (!r.ok) { refuse(r.why); return; }
+  Kit.notice('designfile', '');
+  r.design.id = newDesignId();
+  await openNew(r.design);
+});
+
+// ---------- the design list ----------
+const kbText = n => Math.round(n / 1024) + ' KB';
+async function openListView() {
+  const box = $('#designList'); box.classList.remove('hidden');
+  $('#dlUsage').textContent = Designs.ready() ? 'Reading the list…' : 'This bridge cannot store designs. The designs below are kept only until the page is closed.';
+  drawListView();
+  if (!Designs.ready()) return;
   try {
-    const d = normaliseDesign(JSON.parse(await file.text()));
-    Designs.save(d, { fileSaved: true });
-    await openDesign(d.id);
-  } catch (err) { alert(`Couldn't open ${file.name}: ${err.message}`); }
+    const r = await Designs.reconcile();
+    $('#dlUsage').textContent = `Bridge storage: ${kbText(r.free)} free of ${kbText(r.total)}.`;
+  } catch (e) { $('#dlUsage').textContent = 'The list could not be checked: ' + (e && e.message ? e.message : 'the bridge did not answer.'); }
+  drawListView();
+}
+function drawListView() {
+  const rows = Designs.entries();
+  $('#dlRows').innerHTML = rows.length ? rows.map(e => {
+    const cur = App.design && App.design.id === e.id, when = e.lastUsed ? new Date(e.lastUsed).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
+    return `<tr data-id="${esc(e.id)}"><td class="dl-name">${esc(e.name)}${cur ? ' <span class="muted">· open</span>' : ''}</td>
+      <td class="num">${e.dpi} dpi</td><td class="num">${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm</td><td class="muted">${esc(when)}</td>
+      <td class="dl-act"><button class="btn" data-act="open"${cur ? ' disabled' : ''}>Open</button> <button class="btn" data-act="delete">Delete</button></td></tr>`;
+  }).join('') : '<tr><td class="muted">No designs yet.</td></tr>';
+}
+$('#designList').addEventListener('click', e => {
+  const b = e.target.closest('button'), box = $('#designList');
+  if (e.target === box || (b && b.id === 'dlClose')) { box.classList.add('hidden'); return; }
+  if (!b) return;
+  if (b.id === 'dlFile') { box.classList.add('hidden'); openDesignFile(); return; }
+  const tr = b.closest('tr'); if (!tr) return;
+  if (b.dataset.act === 'open') { box.classList.add('hidden'); openById(tr.dataset.id); }
+  if (b.dataset.act === 'delete') deleteDesign(tr.dataset.id);
 });
 
 // ---------- view switching ----------
 function setView(name) {
+  const leaving = App.view === 'editor' && name !== 'editor' && App.design;
   App.view = name;
   $$('#modeSwitch button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.view === name)));
   $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
-  store.set('lp.view', name);
+  if (leaving) saveDesign();                 // leaving the editor stores what was changed
   if (name === 'print') renderPrint();
   if (name === 'editor' && typeof Editor !== 'undefined') Editor.onShow();
 }
@@ -1048,11 +1457,11 @@ $('#usePrintBtn').addEventListener('click', () => setView('print'));
 
 // ---------- printer settings (both copies bind to the same keys) ----------
 function syncSettingInputs() {
-  $$('[data-setting]').forEach(inp => { inp.value = store.get('ptp.' + inp.dataset.setting, 0); });
+  $$('[data-setting]').forEach(inp => { inp.value = Pref[inp.dataset.setting]; });
   renderPrinterFacts();
 }
 $$('[data-setting]').forEach(inp => inp.addEventListener('change', () => {
-  store.set('ptp.' + inp.dataset.setting, parseInt(inp.value, 10) || 0);
+  Pref[inp.dataset.setting] = Math.max(-500, Math.min(500, parseInt(inp.value, 10) || 0)); savePrefs();
   syncSettingInputs();
 }));
 document.addEventListener('click', e => { if (e.target.closest('.check-again')) Kit.refresh({ force: true }); });
@@ -1062,25 +1471,25 @@ $('#printerChip').addEventListener('click', () => {
 });
 
 /* ---------------- Print view ---------------- */
-const rowsKey = () => 'lp.rows.' + App.design.id;
+// the rows to print are kept for the session, one list per design
+const rowStore = new Map();
 function getRows() {
-  const r = store.get(rowsKey(), null);
+  const r = rowStore.get(App.design.id);
   return Array.isArray(r) && r.length ? r : [{ v: {}, q: 1 }];
 }
-function setRows(rows) { store.set(rowsKey(), rows); }
+function setRows(rows) { rowStore.set(App.design.id, rows); }
 
 function renderDesignSelect() {
   const sel = $('#designSelect');
-  const list = Designs.list();
-  sel.innerHTML = `<optgroup label="Recent">${list.map(d => {
-    let size = ''; try { const s = JSON.parse(d.json).stock; size = ` · ${+s.wMm} × ${+s.lMm} mm`; } catch {}
-    return `<option value="${esc(d.id)}"${d.id === App.design.id ? ' selected' : ''}>${esc(d.name)}${size}</option>`;
-  }).join('')}</optgroup><option value="__open">Open design file…</option>`;
+  sel.innerHTML = `<optgroup label="Recent">${Designs.entries().map(e =>
+    `<option value="${esc(e.id)}"${e.id === App.design.id ? ' selected' : ''}>${esc(e.name)} · ${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm · ${e.dpi} dpi${e.id === App.design.id && isUnsaved() ? ' (unsaved)' : ''}</option>`).join('')}</optgroup>`
+    + '<option value="__list">All designs…</option><option value="__open">Open design file…</option>';
 }
 $('#designSelect').addEventListener('change', e => {
   const v = e.target.value;
   if (v === '__open') { e.target.value = App.design.id; openDesignFile(); return; }
-  openDesign(v);
+  if (v === '__list') { e.target.value = App.design.id; openListView(); return; }
+  openById(v);
 });
 
 function renderPrint() {
@@ -1167,7 +1576,7 @@ function refreshPreview() {
   const first = vars[0];
   const cap = hasVal && first ? `Row ${App.activeRow + 1} · ${esc(elementText({ isVar: true, varName: first.name, format: first.format, prefix: first.prefix, suffix: first.suffix }, r.v))}`
                               : (vars.length ? 'Sample values' : esc(d.name));
-  $('#previewCap').innerHTML = `<span>${cap}</span><span>·</span><span>${+d.stock.wMm} × ${+d.stock.lMm} mm</span><span>·</span><span>feeds out ↓</span>`;
+  $('#previewCap').innerHTML = `<span>${cap}</span><span>·</span><span>${mmText(designMm(d).w)} × ${mmText(designMm(d).l)} mm</span><span>·</span><span>feeds out ↓</span>`;
 }
 
 // row interactions (delegated)
@@ -1219,9 +1628,10 @@ $('#printBtn').addEventListener('click', async () => {
     const fit = checkFit(d);
     if (!fit.ok) return;                                           // blocked: the line above the button gives the reasons
     const stock = Kit.loadedStock();
-    const off = Math.round((+(stock && stock.offsetMm) || 0) * dotsPerMm(d.stock.dpi));
+    const off = Math.round((+(stock && stock.offsetMm) || 0) * trueDpmm(d.stock.dpi));
     const zpl = jobs.map(j => labelZpl(d, j.v, j.q, nudge(), off)).join('');   // one job for all the rows, as before
     const note = fit.checked ? '' : ' The stock could not be checked.';
+    await beforePrint();                                           // the design is stored first; printing goes ahead if that fails
     showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} to the bridge…${note}</span>`);
     const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined });
     const text = (res.text || '').trim();
@@ -1331,7 +1741,7 @@ const DRAG_PX = 3;           // the pointer moves this far before a press become
 
 const Editor = {
   z: 3, M: 28, cv: null, dpr: 1, sel: [], tool: 'select',
-  grid: store.get('lp.grid', true), snap: store.get('lp.snap', true), oneBit: store.get('lp.1bit', true),
+  grid: true, snap: true, oneBit: true,      // the stored settings (Pref) replace these when they have been read
   hist: [], hi: -1, guides: [], g: null, shownOnce: false, rafPending: false, ovPending: false,
 
   init() {
@@ -1356,6 +1766,13 @@ const Editor = {
     this.hist = [JSON.stringify(d)]; this.hi = 0; this.sel = []; this.g = null; this.guides = [];
     this.fitZoom(); this.layout(); this.rebuild(); this.refreshAll();
     $('#designMenuName').textContent = d.name; updateUnsaved();
+  },
+  // the stored toggles, once they have been read
+  applyPrefs() {
+    this.grid = Pref.grid; this.snap = Pref.snap; this.oneBit = Pref.oneBit;
+    $('#toggleGrid').setAttribute('aria-pressed', String(this.grid)); $('#toggleSnap').setAttribute('aria-pressed', String(this.snap)); $('#toggle1bit').setAttribute('aria-pressed', String(this.oneBit));
+    $('#gridOverlay').classList.toggle('hidden', !this.grid);
+    if (this.d) { this.render(); this.refreshSelStatus(); }
   },
   onShow() {
     if (!this.shownOnce) { this.shownOnce = true; this.fitZoom(); this.layout(); }
@@ -1398,7 +1815,7 @@ const Editor = {
                                      : `${ppm}px ${ppm}px, ${ppm}px ${ppm}px, ${ppm * 5}px ${ppm * 5}px, ${ppm * 5}px ${ppm * 5}px`;
     g.classList.toggle('hidden', !this.grid);
     $('#zoomVal').textContent = $('#zoomStatus').textContent = z * 100 + ' %';
-    $('#sizeStatus').textContent = `${+this.d.stock.wMm} × ${+this.d.stock.lMm} mm · ${this.d.stock.dpi} dpi`;
+    $('#sizeStatus').textContent = `${mmText(designMm(this.d).w)} × ${mmText(designMm(this.d).l)} mm · ${this.d.stock.dpi} dpi`;
     this.paint();
   },
 
@@ -1560,7 +1977,7 @@ const Editor = {
     const { W } = labelDots(this.d);
     let el;
     if (this.tool === 'text') {
-      el = normaliseDesign({ stock: this.d.stock, elements: [{ type: 'text', name: 'Text', text: 'Text', sizePt: 10, x, y }] }).elements[0];
+      el = normaliseDesign({ stock: this.d.stock, elements: [{ type: 'text', name: 'Text', text: 'Text', sizePt: 10, x, y }] }, nenv()).elements[0];
       const { asc, desc } = fontMetrics(el, this.d.stock.dpi);
       el.h = Math.round(asc + desc); el.w = Math.max(16, Math.round(this.inkWidth(el) + 2)); el.y = Math.round(y - el.h / 2);
     } else if (this.tool === 'line') {
@@ -1634,7 +2051,7 @@ const Editor = {
   },
   async autoFit(el, { area = 'whole', marginMm = 1, trim = true, rotate = true, rect } = {}) {
     if (trim) { const t = await this.trimmed(el); if (t) Object.assign(el, t); }
-    const [rx, ry, rw, rh] = rect || this.fitRect(area), m = marginMm * this.dpmm;
+    const [rx, ry, rw, rh] = rect || this.fitRect(area), m = marginMm * trueDpmm(this.d.stock.dpi);
     const ax = rx + m, ay = ry + m, aw = Math.max(1, rw - 2 * m), ah = Math.max(1, rh - 2 * m);
     const nw = el.natW, nh = el.natH;
     const s0 = Math.min(aw / nw, ah / nh), s90 = Math.min(aw / nh, ah / nw);
@@ -1644,6 +2061,7 @@ const Editor = {
     const s = side ? s90 : s0, L = Math.max(1, Math.floor(nw * s)), A = Math.max(1, Math.floor(nh * s));
     el.w = side ? A : L; el.h = side ? L : A;
     el.x = Math.round(ax + (aw - el.w) / 2); el.y = Math.round(ay + (ah - el.h) / 2);
+    await shrinkImage(el);
   },
 
   /* ---------- rendering ---------- */
@@ -1752,18 +2170,18 @@ const Editor = {
       if (this.hist.length > 80) this.hist.shift();
       this.hi = this.hist.length - 1;
     }
-    persistDesign();
+    markDirty();
     if (!structure) this.syncSel();
     this.render(); this.refreshLayers(); this.refreshVars(); this.refreshHistoryButtons();
     if (!fromPanel) this.refreshPanel(); else this.refreshPanelNumbers();
     this.refreshSelStatus();
     $('#designMenuName').textContent = this.d.name;
   },
-  live() { this.render(); persistDesign(); },                  // uncommitted preview while typing / sliding
+  live() { this.render(); markDirty(); },                  // uncommitted preview while typing / sliding
   restore(json) {
     this.cancelGesture();
-    App.design = normaliseDesign(JSON.parse(json));
-    persistDesign();
+    App.design = normaliseDesign(JSON.parse(json), nenv());
+    markDirty();
     ensureAssets(App.design).then(() => { this.layout(); this.rebuild(); this.refreshAll(); });
   },
   undo() { if (this.hi > 0) { this.hi--; this.restore(this.hist[this.hi]); } },
@@ -1817,7 +2235,7 @@ const Editor = {
 
   /* ---------- status ---------- */
   showCursor(p) {
-    const z = this.z, g = this.dpmm;
+    const z = this.z, g = trueDpmm(this.d.stock.dpi);
     const cx = $('.ruler-x .cursor'), cy = $('.ruler-y .cursor');
     cx.classList.remove('hidden'); cy.classList.remove('hidden');
     cx.style.left = p.x * z + 'px'; cy.style.top = p.y * z + 'px';
@@ -1898,8 +2316,8 @@ Object.assign(Editor, {
     return `<div class="prop-head"><span class="type-icon">${icon(ICON[el.type])}</span><input type="text" data-prop="name" value="${esc(el.name)}" aria-label="Element name"><span class="kind">${el.type[0].toUpperCase() + el.type.slice(1)}</span></div>`;
   },
   posHtml(el, { rotation = true, extra = '' } = {}) {
-    const dpi = this.d.stock.dpi, step = (1 / dotsPerMm(dpi)).toFixed(3);
-    return `<div class="panel-section"><h3>Position <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">mm · ${dotsPerMm(dpi)} dots/mm</span></h3><div class="stack">
+    const dpi = this.d.stock.dpi, step = (1 / trueDpmm(dpi)).toFixed(3);
+    return `<div class="panel-section"><h3>Position <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">mm · ${+trueDpmm(dpi).toFixed(2)} dots/mm</span></h3><div class="stack">
       <div class="field-row c4">${['x', 'y', 'w', 'h'].map(k => `<div class="field"><label>${k.toUpperCase()}</label><input type="number" class="num" data-pos="${k}" step="${step}"${el.locked ? ' disabled' : ''}></div>`).join('')}</div>
       <div class="prop-note num" data-dots></div>
       <div class="field-row c2">
@@ -1949,10 +2367,10 @@ Object.assign(Editor, {
       </div></div>` + this.posHtml(el);
   },
   imageHtml(el) {
-    const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+    const a = Pref.fit;
     return `<div class="panel-section"><h3>Source</h3><div class="stack">
         <div style="display:flex;gap:10px;align-items:center">
-          <img class="thumb" src="${el.src}" alt="">
+          <img class="thumb" src="${esc(el.src)}" alt="">
           <div style="min-width:0;flex:1"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(el.fileName || 'image')}</div><div class="muted num" style="font-size:11.5px">${el.natW} × ${el.natH} px</div></div>
           <button class="btn" data-act="replace">Replace…</button>
         </div></div></div>
@@ -2021,7 +2439,7 @@ Object.assign(Editor, {
     }
   },
   setPos(el, k, mm) {
-    const v = Math.round((parseFloat(mm) || 0) * this.dpmm);
+    const v = Math.round((parseFloat(mm) || 0) * trueDpmm(this.d.stock.dpi));
     if (k === 'w' || k === 'h') {
       const nv = Math.max(1, v);
       if (el.type === 'image' && el.keepAspect) { const r = el.h / el.w; if (k === 'w') { el.w = nv; el.h = Math.max(1, Math.round(nv * r)); } else { el.h = nv; el.w = Math.max(1, Math.round(nv / r)); } }
@@ -2048,7 +2466,7 @@ Object.assign(Editor, {
     });
     tab.addEventListener('change', e => {
       const t = e.target, el = current();
-      if (t.dataset.fit) { const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true }); a[t.dataset.fit] = t.type === 'checkbox' ? t.checked : t.dataset.fit === 'margin' ? (parseFloat(t.value) || 0) : t.value; store.set('lp.fit', a); return; }
+      if (t.dataset.fit) { const a = Pref.fit; a[t.dataset.fit] = t.type === 'checkbox' ? t.checked : t.dataset.fit === 'margin' ? Math.max(0, Math.min(50, parseFloat(t.value) || 0)) : t.value; savePrefs(); return; }
       if (!el) return;
       if (t.dataset.prop) {
         this.setProp(el, t.dataset.prop, t.type === 'checkbox' ? t.checked : t.value, true);
@@ -2084,7 +2502,7 @@ Object.assign(Editor, {
       }
       if (b.dataset.act === 'replace') { this.pendingImage = el.id; const f = $('#imageFile'); f.value = ''; f.click(); return; }
       if (b.dataset.act === 'autofit') {
-        const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+        const a = Pref.fit;
         await this.autoFit(el, { area: a.area, marginMm: a.margin, trim: a.trim, rotate: a.rotate, rect: a.area === 'box' ? [el.x, el.y, el.w, el.h] : null });
         this.commit();
       }
@@ -2095,12 +2513,12 @@ Object.assign(Editor, {
   /* ---------- Label tab ---------- */
   // A design's size is the printable area. It can be linked to a stock preset (pitch/offset live on the preset)
   // or be a custom size. Editing width/length unlinks it unless the new size matches a preset.
-  currentPreset() { const st = this.d.stock, p = st.presetId && Stocks.get(st.presetId); return p && Math.abs(p.wMm - st.wMm) < 0.01 && Math.abs(p.lMm - st.lMm) < 0.01 ? p : null; },
+  currentPreset() { const st = this.d.stock, mm = designMm(this.d), p = st.presetId && Stocks.get(st.presetId); return p && Math.abs(p.wMm - mm.w) < 0.15 && Math.abs(p.lMm - mm.l) < 0.15 ? p : null; },
   refreshLabelTab() {
     const d = this.d, { W, H } = labelDots(d), p = this.currentPreset();
     $('#stockPreset').innerHTML = Stocks.list().map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${+st.wMm} × ${+st.lMm} mm</option>`).join('') + '<option value="">Custom size (not a preset)</option>';
     $('#stockPreset').value = p ? p.id : '';
-    $('#labelW').value = +d.stock.wMm; $('#labelL').value = +d.stock.lMm;
+    $('#labelW').value = mmText(designMm(d).w); $('#labelL').value = mmText(designMm(d).l);
     $('#stockPitch').value = p ? (p.pitchMm || '') : ''; $('#stockOffset').value = p ? (+p.offsetMm || 0) : '';
     $('#stockPitch').disabled = $('#stockOffset').disabled = !p;
     $('#presetDelete').disabled = !p || Stocks.list().length <= 1;
@@ -2113,14 +2531,15 @@ Object.assign(Editor, {
   },
   wireLabelTab() {
     const relayout = () => { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); };
-    const setSize = (w, l) => { const st = this.d.stock; st.wMm = w; st.lMm = l; const m = Stocks.match(w, l); st.presetId = m ? m.id : null; relayout(); };
+    // the size is typed in mm and kept in dots, from the true pitch; an unchanged side keeps its dots
+    const setSize = (w, l) => { const st = this.d.stock; if (w) st.W = mmToDots(w, st.dpi); if (l) st.H = mmToDots(l, st.dpi); const mm = designMm(this.d), m = Stocks.match(mm.w, mm.l); st.presetId = m ? m.id : null; relayout(); };
     $('#stockPreset').addEventListener('change', e => {
       const p = Stocks.get(e.target.value);
       if (!p) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); this.refreshLabelTab(); return; }
-      this.d.stock.presetId = p.id; this.d.stock.wMm = p.wMm; this.d.stock.lMm = p.lMm; relayout();
+      this.d.stock.presetId = p.id; setSize(p.wMm, p.lMm);
     });
-    $('#labelW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(v, this.d.stock.lMm); });
-    $('#labelL').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(this.d.stock.wMm, v); });
+    $('#labelW').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(v, 0); });
+    $('#labelL').addEventListener('change', e => { const v = parseFloat(e.target.value); if (v >= 5) setSize(0, v); });
     const presetField = (id, key) => $(id).addEventListener('change', e => {
       const p = this.currentPreset(); if (!p) return;
       const v = parseFloat(e.target.value) || 0;
@@ -2129,9 +2548,9 @@ Object.assign(Editor, {
     });
     presetField('#stockPitch', 'pitchMm'); presetField('#stockOffset', 'offsetMm');
     $('#presetSaveNew').addEventListener('click', () => {
-      const st = this.d.stock, name = prompt(`Name for a ${+st.wMm} × ${+st.lMm} mm stock preset:`, 'New stock'); if (!name) return;
+      const st = this.d.stock, mm = designMm(this.d), wMm = +mmText(mm.w), lMm = +mmText(mm.l), name = prompt(`Name for a ${wMm} × ${lMm} mm stock preset:`, 'New stock'); if (!name) return;
       const pitch = parseFloat(prompt('Tag pitch, gap to gap including any tail (mm). Leave blank if the whole tag is printable:', '') || '') || 0;
-      const p = { id: 's-' + uid(), name: name.trim(), wMm: st.wMm, lMm: st.lMm, pitchMm: pitch > st.lMm ? pitch : 0, offsetMm: 0 };
+      const p = { id: 's-' + uid(), name: name.trim(), wMm, lMm, pitchMm: pitch > lMm ? pitch : 0, offsetMm: 0 };
       Stocks.save(p); st.presetId = p.id; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
     });
     $('#presetDelete').addEventListener('click', () => {
@@ -2140,7 +2559,8 @@ Object.assign(Editor, {
       Stocks.remove(p.id); this.d.stock.presetId = null; syncSettingInputs(); this.commit({ fromPanel: true }); this.refreshLabelTab();
     });
     $('#dpi').addEventListener('change', e => {
-      const nd = +e.target.value, k = dotsPerMm(nd) / dotsPerMm(this.d.stock.dpi);
+      const nd = +e.target.value, k = trueDpmm(nd) / trueDpmm(this.d.stock.dpi), st = this.d.stock;
+      st.W = clampDots(st.W * k); st.H = clampDots(st.H * k);          // the same millimetres at the other pitch
       this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -1e6, Math.round(el[p] * k))));
       this.d.stock.dpi = nd; relayout();
     });
@@ -2150,45 +2570,46 @@ Object.assign(Editor, {
 
   /* ---------- design menu ---------- */
   renderMenu() {
-    const list = Designs.list();
+    const list = Designs.entries().slice(0, 8);
     $('#designMenuList').innerHTML = `
       <button role="menuitem" data-m="new">New design…</button>
-      <button role="menuitem" data-m="open">Open… <span class="kbd">⌘O</span></button>
+      <button role="menuitem" data-m="open">Open design file… <span class="kbd">⌘O</span></button>
       <button role="menuitem" data-m="save">Save <span class="kbd">⌘S</span></button>
+      <button role="menuitem" data-m="download">Download design</button>
       <button role="menuitem" data-m="dup">Duplicate…</button>
       <button role="menuitem" data-m="rename">Rename…</button>
       <div class="menu-sep"></div>
       <div class="menu-head">Recent</div>
       ${list.map(r => `<button role="menuitem" data-m="recent" data-id="${esc(r.id)}"><span class="check-slot">${r.id === this.d.id ? icon('i-check', 'width:12px') : ''}</span>${esc(r.name)}</button>`).join('')}
-      ${list.length > 1 ? `<div class="menu-sep"></div><button role="menuitem" data-m="forget" class="danger">Remove “${esc(this.d.name)}” from recent</button>` : ''}`;
+      <button role="menuitem" data-m="all">All designs…</button>
+      <div class="menu-sep"></div><button role="menuitem" data-m="delete" class="danger">Delete “${esc(this.d.name)}”…</button>`;
   },
   async menuAction(m, id) {
     const d = this.d;
     if (m === 'new') {
       const name = prompt('Name for the new design:', 'New label'); if (!name) return;
-      const nd = normaliseDesign({ name: name.trim(), stock: clone(d.stock), elements: [] });
-      Designs.save(nd, { fileSaved: false }); await openDesign(nd.id);
+      const nd = normaliseDesign({ name: name.trim(), stock: newStock(Kit.state.printer), elements: [] }, nenv());
+      nd.id = newDesignId(); await openNew(nd);
     }
     if (m === 'open') openDesignFile();
-    if (m === 'save') downloadDesign();
+    if (m === 'save') saveDesign({ explicit: true });
+    if (m === 'download') downloadDesign();
     if (m === 'dup') {
       const name = prompt('Name for the copy:', d.name + ' copy'); if (!name) return;
-      const nd = clone(d); nd.id = 'd-' + uid(); nd.name = name.trim();
-      Designs.save(nd, { fileSaved: false }); await openDesign(nd.id);
+      const nd = clone(d); nd.id = newDesignId(); nd.name = name.trim();
+      await openNew(nd);
     }
     if (m === 'rename') { const name = prompt('Rename design:', d.name); if (!name) return; d.name = name.trim(); this.commit({ fromPanel: true }); this.refreshLabelTab(); }
-    if (m === 'recent' && id !== d.id) await openDesign(id);
-    if (m === 'forget') {
-      if (!confirm(`Remove “${d.name}” from this browser's recent designs? A saved .json file isn't affected.`)) return;
-      Designs.remove(d.id); await openDesign(Designs.list()[0].id);
-    }
+    if (m === 'recent' && id !== d.id) await openById(id);
+    if (m === 'all') openListView();
+    if (m === 'delete') deleteDesign(d.id);
   },
 
   /* ---------- toolbar, layers, keyboard ---------- */
   wireChrome() {
     this.wirePanel(); this.wireLabelTab();
     $$('#tools .tool').forEach(b => b.addEventListener('click', () => this.setTool(b.dataset.tool)));
-    const toggle = (id, key, fn) => $('#' + id).addEventListener('click', () => { this[key] = !this[key]; store.set('lp.' + ({ grid: 'grid', snap: 'snap', oneBit: '1bit' })[key], this[key]); $('#' + id).setAttribute('aria-pressed', String(this[key])); fn && fn(); this.refreshSelStatus(); });
+    const toggle = (id, key, fn) => $('#' + id).addEventListener('click', () => { this[key] = !this[key]; Pref[key] = this[key]; savePrefs(); $('#' + id).setAttribute('aria-pressed', String(this[key])); fn && fn(); this.refreshSelStatus(); });
     toggle('toggleGrid', 'grid', () => $('#gridOverlay').classList.toggle('hidden', !this.grid));
     toggle('toggleSnap', 'snap');
     toggle('toggle1bit', 'oneBit', () => this.render());
@@ -2197,7 +2618,8 @@ Object.assign(Editor, {
     $('#zoomOut').addEventListener('click', () => this.setZoom(this.z - 1));
     $('#undoBtn').addEventListener('click', () => this.undo());
     $('#redoBtn').addEventListener('click', () => this.redo());
-    $('#saveBtn').addEventListener('click', () => downloadDesign());
+    $('#saveBtn').addEventListener('click', () => saveDesign({ explicit: true }));
+    $('#downloadBtn').addEventListener('click', () => downloadDesign());
     $('#layerFwd').addEventListener('click', () => this.reorder(1));
     $('#layerBack').addEventListener('click', () => this.reorder(-1));
     $('#layerDup').addEventListener('click', () => this.duplicateSel());
@@ -2254,7 +2676,7 @@ Object.assign(Editor, {
           Object.assign(target, info); await this.autoFit(target, { rect: box, marginMm: 0, trim: true, rotate: true });
         } else {
           const el = { id: uid(), type: 'image', name: this.uniqueName('Image'), x: 0, y: 0, w: 1, h: 1, rot: 0, hidden: false, locked: false, threshold: 50, invert: false, keepAspect: true, ...info };
-          const a = store.get('lp.fit', { area: 'whole', margin: 1, trim: true, rotate: true });
+          const a = Pref.fit;
           await this.autoFit(el, { area: a.area === 'box' ? 'whole' : a.area, marginMm: a.margin, trim: true, rotate: a.rotate });
           this.d.elements.push(el); this.sel = [el.id]; this.rebuild();
         }
@@ -2266,7 +2688,7 @@ Object.assign(Editor, {
     // keyboard
     document.addEventListener('keydown', e => {
       const mod = e.metaKey || e.ctrlKey, k = e.key;
-      if (mod && k.toLowerCase() === 's') { e.preventDefault(); downloadDesign(); return; }
+      if (mod && k.toLowerCase() === 's') { e.preventDefault(); saveDesign({ explicit: true }); return; }
       if (mod && k.toLowerCase() === 'o') { e.preventDefault(); openDesignFile(); return; }
       if (App.view !== 'editor') return;
       if (k === 'Escape' && this.cancelGesture()) { e.preventDefault(); return; }   // put back what was being dragged
@@ -2302,32 +2724,60 @@ Object.assign(Editor, {
 });
 
 /* ================= Boot ================= */
+// A stored image goes through here: drawn to a canvas no larger than its box times IMG_SS, and stored as PNG, or as
+// JPEG when that is smaller and the image has no transparency.
+function encodeCanvas(c) {
+  const px = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+  let alpha = false;
+  for (let i = 3; i < px.length; i += 4) if (px[i] < 255) { alpha = true; break; }
+  const png = c.toDataURL('image/png');
+  if (alpha) return png;
+  const jpg = c.toDataURL('image/jpeg', IMG_JPEG_Q);
+  return jpg.length < png.length ? jpg : png;
+}
+async function shrinkImage(el) {
+  if (el.type !== 'image' || !el.src) return;
+  const { L, A } = imageBox(el), t = imageTarget(el.natW, el.natH, L, A, IMG_SS);
+  if (!t.changed) return;
+  const img = await getImage(el.src); if (!img) return;
+  const c = document.createElement('canvas'); c.width = t.w; c.height = t.h;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, t.w, t.h);
+  const src = encodeCanvas(c);
+  await getImage(src);
+  el.src = src; el.natW = t.w; el.natH = t.h;
+}
+const shrinkImages = d => Promise.all(d.elements.map(shrinkImage));
+
 // The page redraws what it shows of the printer when the kit's reading changes. It does not rebuild the editor.
-let kitWaiter = null;
+let kitWaiter = null, retryingDesigns = false;
+function applyPrefs() { Editor.applyPrefs(); syncSettingInputs(); }
 function onKitChange() {
   renderPrinterFacts();
   if (App.design) refreshPrintGate(labelCount());
+  loadPrefs();
+  if (App.design && Designs.index === null && Designs.ready() && !retryingDesigns) {     // the list could not be read at the start
+    retryingDesigns = true;
+    Designs.init().then(() => { if (Designs.index) Kit.notice('designs', ''); }).then(() => { retryingDesigns = false; });
+  }
   if (kitWaiter) { const w = kitWaiter; kitWaiter = null; w(); }
 }
 // Resolves on the kit's next change. The kit asks once more after KIT_RECHECK_MS when the bridge was still reading
 // the printer, and tells its listeners whatever it finds, so the wait is bounded by the kit and not by a timer here.
 const nextKitChange = () => new Promise(res => { kitWaiter = res; });
-(function boot() {
+(async function boot() {
   Editor.init();
   syncSettingInputs();
   Kit.onChange(onKitChange);
-  const kitReady = Kit.init({ slug: 'designer' });   // the bridge's navigation, and the printer's reading
-  // with no design yet, wait for the reading so the starter design has the printer's label size
-  const ready = Designs.list().length ? Promise.resolve()
-    : kitReady.then(() => (Kit.state.refreshing && !Kit.state.printer) ? nextKitChange() : null);
-  ready.then(() => {
-    seedDesigns();
-    const cur = store.get('lp.current', null);
-    return openDesign(cur && Designs.load(cur) ? cur : Designs.list()[0].id);
-  }).then(() => {
-    const v = store.get('lp.view', 'print');
-    setView(v === 'editor' && window.innerWidth >= 1024 ? 'editor' : 'print');
-  });
+  await Kit.init({ slug: 'designer' });                     // the bridge's navigation, and the printer's reading
+  // Wait for the reading when the bridge is still reading the printer, so the design chosen and the starter's size
+  // come from it. The kit's own re-ask ends the wait; the page has no timer for it.
+  if (Kit.state.refreshing && !Kit.state.printer) await nextKitChange();
+  await Promise.all([loadPrefs(), Designs.init()]);
+  if (Designs.error) Kit.notice('designs', 'The saved designs could not be read: ' + esc(Designs.error) + ' Use Check again to try once more.');
+  await openFirst();
+  setView('print');
 })();
 
 </script>
