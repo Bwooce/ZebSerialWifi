@@ -640,20 +640,40 @@ const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&a
 // The pure part of the design model, with no DOM and no kit: sizes in dots, normalising, design files, the index of
 // designs on the bridge, which design opens first, image sizes and stored page settings. tools/test_designer.mjs runs
 // this block on its own. A design is { id, name, stock: { W, H, dpi, feed, presetId }, elements }, W and H in dots.
-const IMG_SS = 8;                       // image samples per printer dot, as the renderer uses (SS)
+const IMG_SS = 8;                       // image samples per printer dot: the renderer's own (imageBits), and the stored limit
 const IMG_JPEG_Q = 0.85;                // JPEG quality for a stored image that has no transparency
 const DESIGN_ITEM_MAX = 256 * 1024;     // the bridge's item limit (STORE_ITEM_MAX)
 const DESIGN_FORMAT = 'zebserial-label-design';
 const DESIGN_FILE_VERSION = 1;
 const DESIGN_FILE_MAX = 16 * 1024 * 1024;   // a file longer than this is not read
-const DESIGN_ELEMENTS_MAX = 500;
+const DESIGN_ELEMENTS_MAX = 500;        // elements in one design
 const DESIGN_DOTS_MAX = 12000;          // a label side, in dots (1 m at 300 dpi)
+const LABEL_MM_MAX = 1500;              // a label side in millimetres, in a file that has no dots
 const ELEMENT_DOTS_MAX = 24000;         // an element's position or size, in dots
+const NAME_MAX = 80;                    // a design's or an element's name, in characters
+const TEXT_MAX = 2000;                  // an element's fixed text
+const SHORT_MAX = 200;                  // a variable's label, prefix, suffix and sample, and an image's file name
+const VAR_NAME_MAX = 40;                // a variable's name
+const SIZE_PT_MIN = 1, SIZE_PT_MAX = 1000;      // type size, points
+const STRETCH_MIN = 0.1, STRETCH_MAX = 10;      // text stretch, as a factor
+const WEIGHT_MIN = 100, WEIGHT_MAX = 1000;      // font weight
+const THRESHOLD_MIN = 0, THRESHOLD_MAX = 100;   // black-and-white threshold, per cent
+const SUBDOT_MAX = 1;                   // the sub-dot shift fx, fy, either way, in dots
+const IMG_NAT_MAX = 100000;             // an image's pixels on a side
 const OPEN_FIRST_MM = 2;                // a design opens first when its length is this close to the loaded label's
 const STARTER_W_MM = 50;
 const STARTER_L_MM = 25;
 const NOT_A_DESIGN = 'Not a label design file';
 const ELEMENT_TYPES = ['text', 'image', 'line', 'box'];
+const ROTATIONS = [0, 90, 180, 270];
+const FEEDS = ['normal', 'rot180'];
+const TEXT_FORMATS = ['text', 'num2', 'num0'];
+const TEXT_ALIGNS = ['left', 'center', 'right'];
+const FONT_LIST = ['Arial', 'Arial Narrow', 'Helvetica', 'Helvetica Neue', 'Avenir Next', 'Avenir Next Condensed', 'Futura', 'Gill Sans',
+                   'DIN Alternate', 'DIN Condensed', 'Verdana', 'Georgia', 'Times New Roman', 'Menlo', 'Courier New'];
+// An image is a raster the page itself makes or reads: PNG, JPEG, GIF or WebP, inline and base64.
+const IMG_SRC_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/]*={0,2}$/;
+const RESERVED_KEYS = ['__proto__', 'constructor', 'prototype'];
 const PREF_DEFAULTS = { grid: true, snap: true, oneBit: true, ox: 0, oy: 0,
                         fit: { area: 'whole', margin: 1, trim: true, rotate: true } };
 const FIT_AREAS = ['whole', 'left', 'right', 'top', 'bottom', 'box'];
@@ -668,7 +688,7 @@ const nominalDots = (mm, dpi) => Math.round(mm * dotsPerMm(dpi));
 const labelDots = d => ({ W: d.stock.W, H: d.stock.H });
 const designMm = d => ({ w: dotsToMm(d.stock.W, d.stock.dpi), l: dotsToMm(d.stock.H, d.stock.dpi) });
 
-const designIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(id) && id !== 'index';
+const designIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,32}$/.test(id) && id !== 'index' && !RESERVED_KEYS.includes(id);
 // A new id the store accepts (letters, digits, hyphen, underscore, at most 32; "index" is the index item's), not in `taken`.
 function makeDesignId(taken, rnd) {
   const r = rnd || Math.random, used = taken || [], A = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -679,7 +699,10 @@ function makeDesignId(taken, rnd) {
     if (designIdOk(id) && used.indexOf(id) < 0) return id;
   }
 }
-const elementIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id);
+const elementIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) && !RESERVED_KEYS.includes(id);
+const presetIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) && !RESERVED_KEYS.includes(id);
+// A variable's name as the page writes it: capitals, digits and underscores, not starting or ending with an underscore.
+const cleanVarName = s => String(s).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, VAR_NAME_MAX).replace(/_+$/, '');
 
 // The size of a new design: the label the printer reports, in its own dots, at the resolution its dpmm names (8 is
 // 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM by the nominal rule at that resolution.
@@ -691,67 +714,110 @@ function newStock(printer) {
                : { W: nominalDots(STARTER_W_MM, dpi), H: nominalDots(STARTER_L_MM, dpi), dpi, feed: 'normal' };
 }
 
-const dotsOk = v => typeof v === 'number' && isFinite(v) && v >= 1 && v <= DESIGN_DOTS_MAX;
+const isNum = v => typeof v === 'number' && isFinite(v);
+const dotsOk = v => isNum(v) && v >= 1 && v <= DESIGN_DOTS_MAX;
 const clampDots = v => Math.max(1, Math.min(DESIGN_DOTS_MAX, Math.round(v)));
-// env.uid: new element ids; env.match(wMm, lMm): the stock preset of a size, for stock.presetId. Both optional.
-function normaliseDesign(d, env) {
-  env = env || {};
-  const uid = env.uid || (() => 'e' + Math.random().toString(36).slice(2, 10));
-  if (!d || typeof d !== 'object' || !d.stock || typeof d.stock !== 'object' || !Array.isArray(d.elements)) throw new Error(NOT_A_DESIGN);
-  d.version = 1; d.id = designIdOk(d.id) ? d.id : makeDesignId(); d.name = String(d.name || 'Untitled').slice(0, 80);
-  const s = d.stock, dpi = +s.dpi === 300 ? 300 : 203;
-  // a design without dots gets them from millimetres by the nominal rule, once; they are kept from then on
-  const wMm = +s.wMm > 0 ? +s.wMm : STARTER_W_MM, lMm = +s.lMm > 0 ? +s.lMm : STARTER_L_MM;
-  d.stock = { W: dotsOk(+s.W) ? Math.round(+s.W) : clampDots(nominalDots(wMm, dpi)),
-              H: dotsOk(+s.H) ? Math.round(+s.H) : clampDots(nominalDots(lMm, dpi)),
-              dpi, feed: s.feed === 'rot180' ? 'rot180' : 'normal', presetId: s.presetId };
-  if (d.stock.presetId === undefined) {
-    const m = env.match ? env.match(dotsToMm(d.stock.W, dpi), dotsToMm(d.stock.H, dpi)) : null;
-    d.stock.presetId = m ? m.id : null;
+// A key of a parsed object, only when the object holds it itself: nothing is ever read through a prototype.
+const own = (o, k) => (o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined);
+
+// ---- the one sanitiser: every design from a file, from the bridge's store or from the page's own history ----
+// A design and each element are rebuilt from known keys only, in new object literals, so an unknown key (and
+// __proto__, constructor or prototype) is never copied. A missing or null field takes its default. A field that is
+// present must have the right type and lie within its limits, or the design is refused with what is wrong. Ids are
+// checked and replaced when unusable; strings are cut to their limits. Returns { ok: true, design } or { ok: false, why }.
+// env.uid: new element ids; env.match(W, H, dpi): the stock preset of a size, for stock.presetId. Both optional.
+function cleanElement(e, i, newId, seen) {
+  const at = 'element ' + (i + 1);
+  if (!e || typeof e !== 'object' || Array.isArray(e)) return { why: at + ' is not an object' };
+  const type = own(e, 'type');
+  if (typeof type !== 'string' || !ELEMENT_TYPES.includes(type)) return { why: at + ' has an unknown type' };
+  let bad = '';
+  const get = k => { const v = own(e, k); return v === null ? undefined : v; };
+  const fail = (k, def) => { bad = bad || k; return def; };
+  const num = (k, lo, hi, def) => { const v = get(k); return v === undefined ? def : isNum(v) && v >= lo && v <= hi ? v : fail(k, def); };
+  const bool = (k, def) => { const v = get(k); return v === undefined ? def : typeof v === 'boolean' ? v : fail(k, def); };
+  const str = (k, max, def) => { const v = get(k); return v === undefined ? def : typeof v === 'string' ? v.slice(0, max) : fail(k, def); };
+  const pick = (k, list, def) => { const v = get(k); return v === undefined ? def : list.includes(v) ? v : fail(k, def); };
+  let id = get('id');
+  if (!elementIdOk(id) || seen.has(id)) { do { id = newId(); } while (seen.has(id)); }
+  seen.add(id);
+  const M = ELEMENT_DOTS_MAX;
+  const el = { id, type, name: str('name', NAME_MAX, '') || type,
+               x: Math.round(num('x', -M, M, 0)), y: Math.round(num('y', -M, M, 0)),
+               w: Math.max(1, Math.round(num('w', 0, M, 10))), h: Math.max(1, Math.round(num('h', 0, M, 10))),
+               rot: pick('rot', ROTATIONS, 0), hidden: bool('hidden', false), locked: bool('locked', false),
+               fx: num('fx', -SUBDOT_MAX, SUBDOT_MAX, 0), fy: num('fy', -SUBDOT_MAX, SUBDOT_MAX, 0) };
+  if (type === 'text') {
+    el.isVar = bool('isVar', false); el.text = str('text', TEXT_MAX, 'Text');
+    el.varName = cleanVarName(str('varName', SHORT_MAX, 'VALUE')) || 'VALUE';
+    el.varLabel = str('varLabel', SHORT_MAX, 'Value'); el.format = pick('format', TEXT_FORMATS, 'text');
+    el.prefix = str('prefix', SHORT_MAX, ''); el.suffix = str('suffix', SHORT_MAX, ''); el.sample = str('sample', SHORT_MAX, '');
+    el.shrink = bool('shrink', true); el.font = pick('font', FONT_LIST, 'Arial'); el.sizePt = num('sizePt', SIZE_PT_MIN, SIZE_PT_MAX, 10);
+    el.stretchX = num('stretchX', STRETCH_MIN, STRETCH_MAX, 1); el.stretchY = num('stretchY', STRETCH_MIN, STRETCH_MAX, 1);
+    el.weight = num('weight', WEIGHT_MIN, WEIGHT_MAX, 400); el.align = pick('align', TEXT_ALIGNS, 'left');
+    el.threshold = num('threshold', THRESHOLD_MIN, THRESHOLD_MAX, 53.5);
+  } else if (type === 'image') {
+    const src = get('src');
+    if (src !== undefined && src !== '' && !(typeof src === 'string' && src.length <= DESIGN_FILE_MAX && IMG_SRC_RE.test(src)))
+      return { why: at + ' has an image that is not an inline PNG, JPEG, GIF or WebP image' };
+    el.src = src || ''; el.fileName = str('fileName', SHORT_MAX, '');
+    el.natW = num('natW', 1, IMG_NAT_MAX, 1); el.natH = num('natH', 1, IMG_NAT_MAX, 1);
+    el.threshold = num('threshold', THRESHOLD_MIN, THRESHOLD_MAX, 50); el.invert = bool('invert', false); el.keepAspect = bool('keepAspect', true);
+  } else if (type === 'box') {
+    el.stroke = num('stroke', 1, M, 2); el.fill = bool('fill', false);
   }
-  const seen = new Set();
-  d.elements = d.elements.filter(e => e && ELEMENT_TYPES.includes(e.type)).map(e => {
-    const base = { id: e.id, name: e.name || e.type, x: 0, y: 0, w: 10, h: 10, rot: 0, hidden: false, locked: false };
-    const byType = {
-      text: { isVar: false, text: 'Text', varName: 'VALUE', varLabel: 'Value', format: 'text', prefix: '', suffix: '', sample: '', shrink: true,
-              font: 'Arial', sizePt: 10, stretchX: 1, stretchY: 1, weight: 400, align: 'left', threshold: 53.5 },
-      image: { src: '', fileName: '', natW: 1, natH: 1, threshold: 50, invert: false, keepAspect: true },
-      line: {}, box: { stroke: 2, fill: false }
-    }[e.type];
-    const el = Object.assign(base, byType, e);
-    if (!elementIdOk(el.id) || seen.has(el.id)) { do { el.id = uid(); } while (seen.has(el.id)); }
-    seen.add(el.id);
-    ['x', 'y', 'w', 'h'].forEach(k => el[k] = Math.round(+el[k] || 0));
-    el.w = Math.max(1, el.w); el.h = Math.max(1, el.h);
-    el.rot = [0, 90, 180, 270].includes(+el.rot) ? +el.rot : 0;
-    return el;
-  });
-  return d;
+  return bad ? { why: at + ' has a bad ' + bad } : { el };
+}
+// A label size or resolution from a file: a number, or a plain decimal number written as text (older files).
+const stockNum = v => (isNum(v) ? v : typeof v === 'string' && /^\s*\d+(\.\d+)?\s*$/.test(v) ? Number(v) : NaN);
+function cleanDesign(raw, env) {
+  env = env || {};
+  const newId = env.uid || (() => 'e' + Math.random().toString(36).slice(2, 10));
+  const no = why => ({ ok: false, why });
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return no('');
+  const s = own(raw, 'stock'), els = own(raw, 'elements'), name = own(raw, 'name');
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return no('no stock');
+  if (!Array.isArray(els)) return no('no elements');
+  if (els.length > DESIGN_ELEMENTS_MAX) return no(`too many elements, more than ${DESIGN_ELEMENTS_MAX}`);
+  if (name !== undefined && name !== null && typeof name !== 'string') return no('a bad name');
+  const sv = k => { const v = own(s, k); return v === null ? undefined : v; };
+  const dpiRaw = sv('dpi'), dpi = dpiRaw === undefined ? 203 : stockNum(dpiRaw);
+  if (dpi !== 203 && dpi !== 300) return no('a resolution that is not 203 or 300 dpi');
+  const size = (k, lo, hi) => { const v = sv(k); if (v === undefined) return undefined; const n = stockNum(v); return n >= lo && n <= hi ? n : NaN; };
+  const W = size('W', 1, DESIGN_DOTS_MAX), H = size('H', 1, DESIGN_DOTS_MAX);
+  const wMm = size('wMm', Number.MIN_VALUE, LABEL_MM_MAX), lMm = size('lMm', Number.MIN_VALUE, LABEL_MM_MAX);
+  if ([W, H, wMm, lMm].some(v => Number.isNaN(v))) return no('a bad label size');
+  const feed = sv('feed') === undefined ? 'normal' : sv('feed');
+  if (!FEEDS.includes(feed)) return no('a bad feed direction');
+  // a design without dots gets them from millimetres by the nominal rule, once; they are kept from then on
+  const stock = { W: W !== undefined ? Math.round(W) : clampDots(nominalDots(wMm !== undefined ? wMm : STARTER_W_MM, dpi)),
+                  H: H !== undefined ? Math.round(H) : clampDots(nominalDots(lMm !== undefined ? lMm : STARTER_L_MM, dpi)),
+                  dpi, feed, presetId: null };
+  const pid = own(s, 'presetId');
+  if (pid === undefined) { const m = env.match ? env.match(stock.W, stock.H, dpi) : null; stock.presetId = m && presetIdOk(m.id) ? m.id : null; }
+  else stock.presetId = presetIdOk(pid) ? pid : null;
+  const elements = [], seen = new Set();
+  for (let i = 0; i < els.length; i++) {
+    const r = cleanElement(els[i], i, newId, seen);
+    if (r.why) return no(r.why);
+    elements.push(r.el);
+  }
+  const id = own(raw, 'id');
+  return { ok: true, design: { version: 1, id: designIdOk(id) ? id : makeDesignId(), name: (name || '').slice(0, NAME_MAX) || 'Untitled', stock, elements } };
+}
+// The sanitised design, or an Error saying what is wrong with it.
+function normaliseDesign(d, env) {
+  const r = cleanDesign(d, env);
+  if (!r.ok) throw new Error(NOT_A_DESIGN + (r.why ? ' (' + r.why + ')' : '') + '.');
+  return r.design;
 }
 
 // ---- design files ----
 // The file is the design with a format marker and version. A file from the stand-alone page has neither, no dots
-// and mm sizes; it is recognised by its stock and elements and sized by normaliseDesign().
-function designFile(d) { return Object.assign({ format: DESIGN_FORMAT, fileVersion: DESIGN_FILE_VERSION }, JSON.parse(JSON.stringify(d))); }
-
-const NUM_KEYS = ['x', 'y', 'w', 'h', 'rot', 'fx', 'fy', 'sizePt', 'stretchX', 'stretchY', 'weight', 'threshold', 'stroke', 'natW', 'natH'];
-const STR_KEYS = ['id', 'name', 'text', 'varName', 'varLabel', 'format', 'prefix', 'suffix', 'sample', 'font', 'align', 'src', 'fileName'];
-const isNum = v => typeof v === 'number' && isFinite(v);
-// '' when the element is usable, otherwise what is wrong with it
-function elementFault(e, i) {
-  const at = 'element ' + (i + 1);
-  if (!e || typeof e !== 'object' || Array.isArray(e)) return at + ' is not an object';
-  if (!ELEMENT_TYPES.includes(e.type)) return at + ' has an unknown type';
-  for (const k of NUM_KEYS) {
-    if (e[k] === undefined) continue;
-    if (!isNum(e[k])) return at + ' has a bad ' + k;
-    if (['x', 'y', 'w', 'h', 'fx', 'fy'].includes(k) && Math.abs(e[k]) > ELEMENT_DOTS_MAX) return at + ' has a ' + k + ' outside the label';
-    if (k === 'sizePt' && (e[k] < 1 || e[k] > 1000)) return at + ' has a bad type size';
-    if ((k === 'natW' || k === 'natH') && (e[k] < 1 || e[k] > 100000)) return at + ' has a bad image size';
-  }
-  for (const k of STR_KEYS) if (e[k] !== undefined && typeof e[k] !== 'string') return at + ' has a bad ' + k;
-  if (e.type === 'image' && e.src && !/^data:image\//i.test(e.src)) return at + ' has an image that is not an inline image';
-  return '';
+// and mm sizes; it is recognised by its stock and elements and sized by cleanDesign().
+function designFile(d) {
+  const c = JSON.parse(JSON.stringify(d));
+  return { format: DESIGN_FORMAT, fileVersion: DESIGN_FILE_VERSION, version: 1, id: c.id, name: c.name, stock: c.stock, elements: c.elements };
 }
 // { ok: true, design } with a new id, or { ok: false, why }. Nothing is changed until this has said ok.
 function parseDesignFile(text, env) {
@@ -760,16 +826,13 @@ function parseDesignFile(text, env) {
   let o;
   try { o = JSON.parse(text); } catch { return no('not readable JSON'); }
   if (!o || typeof o !== 'object' || Array.isArray(o)) return no('');
-  if (o.format !== undefined && o.format !== DESIGN_FORMAT) return no('another kind of file');
-  if (o.fileVersion !== undefined && (!isNum(o.fileVersion) || o.fileVersion > DESIGN_FILE_VERSION)) return no('from a newer page');
-  if (!o.stock || typeof o.stock !== 'object' || Array.isArray(o.stock)) return no('no stock');
-  if (!Array.isArray(o.elements)) return no('no elements');
-  if (o.elements.length > DESIGN_ELEMENTS_MAX) return no('too many elements');
-  for (const k of ['wMm', 'lMm', 'W', 'H', 'dpi']) if (o.stock[k] !== undefined && !isNum(+o.stock[k])) return no('a bad label size');
-  if (o.name !== undefined && typeof o.name !== 'string') return no('a bad name');
-  for (let i = 0; i < o.elements.length; i++) { const f = elementFault(o.elements[i], i); if (f) return no(f); }
-  delete o.format; delete o.fileVersion; delete o.id;
-  try { return { ok: true, design: normaliseDesign(o, env) }; } catch { return no(''); }
+  const format = own(o, 'format'), fv = own(o, 'fileVersion');
+  if (format !== undefined && format !== DESIGN_FORMAT) return no('another kind of file');
+  if (fv !== undefined && (!isNum(fv) || fv > DESIGN_FILE_VERSION)) return no('from a newer page');
+  const r = cleanDesign(o, env);
+  if (!r.ok) return no(r.why);
+  r.design.id = makeDesignId();
+  return r;
 }
 
 // ---- the index of designs on the bridge: [{ id, name, dpi, W, H, lastUsed }] ----
@@ -779,11 +842,12 @@ function cleanIndex(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [], seen = new Set();
   for (const e of raw) {
-    if (!e || typeof e !== 'object' || !designIdOk(e.id) || seen.has(e.id)) continue;
-    if (!(e.dpi === 203 || e.dpi === 300) || !dotsOk(e.W) || !dotsOk(e.H)) continue;
-    seen.add(e.id);
-    out.push({ id: e.id, name: typeof e.name === 'string' ? e.name.slice(0, 80) : 'Untitled', dpi: e.dpi, W: e.W, H: e.H,
-               lastUsed: isNum(e.lastUsed) && e.lastUsed >= 0 ? e.lastUsed : 0 });
+    const id = own(e, 'id'), dpi = own(e, 'dpi'), W = own(e, 'W'), H = own(e, 'H'), name = own(e, 'name'), used = own(e, 'lastUsed');
+    if (!designIdOk(id) || seen.has(id)) continue;
+    if (!(dpi === 203 || dpi === 300) || !dotsOk(W) || !dotsOk(H)) continue;
+    seen.add(id);
+    out.push({ id, name: typeof name === 'string' ? name.slice(0, NAME_MAX) : 'Untitled', dpi, W: Math.round(W), H: Math.round(H),
+               lastUsed: isNum(used) && used >= 0 ? used : 0 });
   }
   return out;
 }
@@ -833,12 +897,13 @@ function imageTarget(natW, natH, L, A, ss) {
 // ---- page settings kept in page-designer/settings ----
 // Taken field by field: a value of the wrong type or outside its range is replaced by the default.
 function cleanPrefs(raw) {
-  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}, f = o.fit && typeof o.fit === 'object' ? o.fit : {};
+  const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {}, fit = own(o, 'fit'), f = fit && typeof fit === 'object' ? fit : {};
   const D = PREF_DEFAULTS, b = (v, d) => typeof v === 'boolean' ? v : d, n = (v, d, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi ? v : d;
-  return { grid: b(o.grid, D.grid), snap: b(o.snap, D.snap), oneBit: b(o.oneBit, D.oneBit),
-           ox: n(o.ox, 0, -500, 500), oy: n(o.oy, 0, -500, 500),
-           fit: { area: FIT_AREAS.includes(f.area) ? f.area : D.fit.area, margin: isNum(f.margin) && f.margin >= 0 && f.margin <= 50 ? f.margin : D.fit.margin,
-                  trim: b(f.trim, D.fit.trim), rotate: b(f.rotate, D.fit.rotate) } };
+  const area = own(f, 'area'), margin = own(f, 'margin');
+  return { grid: b(own(o, 'grid'), D.grid), snap: b(own(o, 'snap'), D.snap), oneBit: b(own(o, 'oneBit'), D.oneBit),
+           ox: n(own(o, 'ox'), 0, -500, 500), oy: n(own(o, 'oy'), 0, -500, 500),
+           fit: { area: FIT_AREAS.includes(area) ? area : D.fit.area, margin: isNum(margin) && margin >= 0 && margin <= 50 ? margin : D.fit.margin,
+                  trim: b(own(f, 'trim'), D.fit.trim), rotate: b(own(f, 'rotate'), D.fit.rotate) } };
 }
 
 // ---- fit before printing ----
@@ -880,8 +945,9 @@ function fitCheck(d, r, stock) {
 /* designs:end */
 
 const ptToDots = (pt, dpi) => pt * dpi / 72;
+const clampEl = v => Math.max(-ELEMENT_DOTS_MAX, Math.min(ELEMENT_DOTS_MAX, v));   // an element's position or size, in dots
 const fmtMm = (dots, dpi) => dotsToMm(dots, dpi).toFixed(2);
-const nenv = () => ({ uid, match: (w, l) => Stocks.match(w, l) });
+const nenv = () => ({ uid, match: (W, H, dpi) => Stocks.match(dotsToMm(W, dpi), dotsToMm(H, dpi)) });
 
 // ---------- starter design ----------
 // A design nobody has saved yet: one text element on the label the printer reports, in the printer's own dots, or on
@@ -1012,8 +1078,6 @@ function elementText(el, values) {
 }
 
 // ---------- fonts ----------
-const FONT_LIST = ['Arial', 'Arial Narrow', 'Helvetica', 'Helvetica Neue', 'Avenir Next', 'Avenir Next Condensed', 'Futura', 'Gill Sans',
-                   'DIN Alternate', 'DIN Condensed', 'Verdana', 'Georgia', 'Times New Roman', 'Menlo', 'Courier New'];
 const cssFont = (el, px) => `${el.weight || 400} ${px}px "${el.font}", Arial, sans-serif`;
 const _mctx = document.createElement('canvas').getContext('2d');
 function fontMetrics(el, dpi) {
@@ -1337,6 +1401,9 @@ async function doSave(explicit) {
   if (!App.dirty && App.onBridge) return true;
   const rev = App.rev;
   try { await shrinkImages(d); } catch { /* an image that cannot be shrunk is stored as it is */ }
+  // nothing is stored that the sanitiser would refuse when it is read back
+  const chk = cleanDesign(JSON.parse(JSON.stringify(d)));
+  if (!chk.ok) { Kit.notice('designsave', esc(`This design cannot be stored: ${chk.why}.`) + dismissLink('designsave')); return false; }
   const bytes = utf8Len(JSON.stringify(d));
   if (bytes > DESIGN_ITEM_MAX) { Kit.notice('designsave', esc(tooLargeSentence(bytes)) + dismissLink('designsave')); return false; }
   try { await Designs.save(d); }
@@ -1452,7 +1519,7 @@ function drawListView() {
   $('#dlRows').innerHTML = rows.length ? rows.map(e => {
     const cur = App.design && App.design.id === e.id, when = e.lastUsed ? new Date(e.lastUsed).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
     return `<tr data-id="${esc(e.id)}"><td class="dl-name">${esc(e.name)}${cur ? ' <span class="muted">· open</span>' : ''}</td>
-      <td class="num">${e.dpi} dpi</td><td class="num">${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm</td><td class="muted">${esc(when)}</td>
+      <td class="num">${+e.dpi} dpi</td><td class="num">${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm</td><td class="muted">${esc(when)}</td>
       <td class="dl-act"><button class="btn" data-act="open"${cur ? ' disabled' : ''}>Open</button> <button class="btn" data-act="delete">Delete</button></td></tr>`;
   }).join('') : '<tr><td class="muted">No designs yet.</td></tr>';
 }
@@ -1507,7 +1574,7 @@ function setRows(rows) { rowStore.set(App.design.id, rows); }
 function renderDesignSelect() {
   const sel = $('#designSelect');
   sel.innerHTML = `<optgroup label="Recent">${Designs.entries().map(e =>
-    `<option value="${esc(e.id)}"${e.id === App.design.id ? ' selected' : ''}>${esc(e.name)} · ${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm · ${e.dpi} dpi${e.id === App.design.id && isUnsaved() ? ' (unsaved)' : ''}</option>`).join('')}</optgroup>`
+    `<option value="${esc(e.id)}"${e.id === App.design.id ? ' selected' : ''}>${esc(e.name)} · ${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm · ${+e.dpi} dpi${e.id === App.design.id && isUnsaved() ? ' (unsaved)' : ''}</option>`).join('')}</optgroup>`
     + '<option value="__list">All designs…</option><option value="__open">Open design file…</option>';
 }
 $('#designSelect').addEventListener('change', e => {
@@ -2045,7 +2112,7 @@ const Editor = {
     const isSvg = /^data:image\/svg/.test(src);
     const longest = Math.max(img.naturalWidth || 1, img.naturalHeight || 1);
     const target = isSvg ? Math.max(1200, longest) : Math.min(1600, longest);
-    if (isSvg || longest > 1600) {
+    if (isSvg || longest > 1600 || !IMG_SRC_RE.test(src)) {     // a design keeps only the raster types IMG_SRC_RE names
       const k = target / longest, c = document.createElement('canvas');
       c.width = Math.max(1, Math.round((img.naturalWidth || 300) * k)); c.height = Math.max(1, Math.round((img.naturalHeight || 150) * k));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -2208,7 +2275,9 @@ const Editor = {
   live() { this.render(); markDirty(); },                  // uncommitted preview while typing / sliding
   restore(json) {
     this.cancelGesture();
-    App.design = normaliseDesign(JSON.parse(json), nenv());
+    const r = cleanDesign(JSON.parse(json), nenv());
+    if (!r.ok) return;                                       // the page's own history; kept as it is if it would not pass
+    App.design = r.design;
     markDirty();
     ensureAssets(App.design).then(() => { this.layout(); this.rebuild(); this.refreshAll(); });
   },
@@ -2232,7 +2301,7 @@ const Editor = {
   },
   nudge(dx, dy) {
     const els = this.selEls().filter(e => !e.locked); if (!els.length) return;
-    els.forEach(e => { e.x += dx; e.y += dy; }); this.commit({ geometry: true });
+    els.forEach(e => { e.x = clampEl(e.x + dx); e.y = clampEl(e.y + dy); }); this.commit({ geometry: true });
   },
   reorder(dir) {                                               // +1 = forward (towards the front)
     const arr = this.d.elements, ids = new Set(this.sel); if (!ids.size) return;
@@ -2277,7 +2346,7 @@ const Editor = {
   refreshSelStatus() {
     const els = this.selEls(), dpi = this.d.stock.dpi;
     $('#selStatus').innerHTML = !els.length ? 'No selection' : els.length > 1 ? `Selected <b>${els.length} elements</b>`
-      : `Selected <b>${esc(els[0].name)}</b> · ${els[0].type} · ${fmtMm(els[0].w, dpi)} × ${fmtMm(els[0].h, dpi)} mm${els[0].locked ? ' · locked' : ''}`;
+      : `Selected <b>${esc(els[0].name)}</b> · ${esc(els[0].type)} · ${fmtMm(els[0].w, dpi)} × ${fmtMm(els[0].h, dpi)} mm${els[0].locked ? ' · locked' : ''}`;
     $('#snapStatus').innerHTML = `Snap <b>${this.snap ? 'on' : 'off'}</b> · arrows 1 dot · ⇧ 1 mm`;
   }
 };
@@ -2292,8 +2361,8 @@ Object.assign(Editor, {
   /* ---------- layers ---------- */
   describe(el) {
     const dpi = this.d.stock.dpi;
-    if (el.type === 'text') return `Text · ${el.font} ${(+el.sizePt).toFixed(1).replace(/\.0$/, '')} pt${el.weight >= 600 ? ' bold' : ''} · ${el.rot}°`;
-    if (el.type === 'image') return `Image · ${el.fileName || 'image'} · ${el.rot}°`;
+    if (el.type === 'text') return `Text · ${el.font} ${(+el.sizePt).toFixed(1).replace(/\.0$/, '')} pt${el.weight >= 600 ? ' bold' : ''} · ${+el.rot}°`;
+    if (el.type === 'image') return `Image · ${el.fileName || 'image'} · ${+el.rot}°`;
     if (el.type === 'line') return `Line · ${fmtMm(Math.max(el.w, el.h), dpi)} mm`;
     return `Box · ${fmtMm(el.w, dpi)} × ${fmtMm(el.h, dpi)} mm${el.fill ? ' · filled' : ''}`;
   },
@@ -2302,18 +2371,18 @@ Object.assign(Editor, {
     if (!this.d.elements.length) { ul.innerHTML = '<li class="layers-empty">No elements yet — add one with the tools above.</li>'; return; }
     ul.innerHTML = [...this.d.elements].reverse().map(el => {
       const out = el.x < 0 || el.y < 0 || el.x + el.w > W || el.y + el.h > H;
-      return `<li class="layer${out ? ' outside' : ''}${el.hidden ? ' hidden-el' : ''}" role="option" draggable="true" aria-selected="${sel.has(el.id)}" data-id="${esc(el.id)}">
+      return `<li class="layer${out ? ' outside' : ''}${el.hidden ? ' hidden-el' : ''}" role="option" draggable="true" aria-selected="${String(sel.has(el.id))}" data-id="${esc(el.id)}">
         <span class="grip"><svg class="icon"><use href="#i-grip"/></svg></span>
         ${icon(ICON[el.type]).replace('class="icon"', 'class="icon type"')}
         <span class="name"><b>${esc(el.name)}${el.type === 'text' && el.isVar ? ` <span class="chip chip-var">{${esc(el.varName)}}</span>` : ''}</b><small>${out ? '⚠ past the label edge · ' : ''}${esc(this.describe(el))}</small></span>
-        <button class="tgl" data-tgl="hidden" aria-pressed="${!el.hidden}" title="${el.hidden ? 'Hidden — click to show' : 'Visible'}">${icon('i-eye', 'width:14px;height:14px')}</button>
-        <button class="tgl" data-tgl="locked" aria-pressed="${el.locked}" title="${el.locked ? 'Locked — click to unlock' : 'Unlocked'}">${icon('i-lock', 'width:14px;height:14px')}</button>
+        <button class="tgl" data-tgl="hidden" aria-pressed="${String(!el.hidden)}" title="${el.hidden ? 'Hidden — click to show' : 'Visible'}">${icon('i-eye', 'width:14px;height:14px')}</button>
+        <button class="tgl" data-tgl="locked" aria-pressed="${String(!!el.locked)}" title="${el.locked ? 'Locked — click to unlock' : 'Unlocked'}">${icon('i-lock', 'width:14px;height:14px')}</button>
       </li>`;
     }).join('');
   },
   refreshVars() {
     const vars = designVars(this.d), fmt = { num2: 'number, 2 dp', num0: 'number, whole', text: 'text' };
-    $('#varList').innerHTML = (vars.length ? vars.map(v => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="chip chip-var">{${esc(v.name)}}</span><span class="muted" style="font-size:11.5px;text-align:right">${esc(v.label)} · ${fmt[v.format] || v.format}</span></div>`).join('')
+    $('#varList').innerHTML = (vars.length ? vars.map(v => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span class="chip chip-var">{${esc(v.name)}}</span><span class="muted" style="font-size:11.5px;text-align:right">${esc(v.label)} · ${esc(fmt[v.format] || v.format)}</span></div>`).join('')
       : '') + `<div class="muted" style="font-size:11.5px;line-height:1.4">${vars.length ? 'Each variable becomes a column in Print.' : 'No variables yet.'} Make a text element variable in its properties.</div>`;
   },
 
@@ -2341,7 +2410,7 @@ Object.assign(Editor, {
     { $$('.panel-tabs button').forEach(x => x.setAttribute('aria-selected', String(x.dataset.tab === 'element'))); $$('.tabpanel').forEach(p => p.classList.toggle('active', p.id === 'tab-element')); }
   },
   headHtml(el) {
-    return `<div class="prop-head"><span class="type-icon">${icon(ICON[el.type])}</span><input type="text" data-prop="name" value="${esc(el.name)}" aria-label="Element name"><span class="kind">${el.type[0].toUpperCase() + el.type.slice(1)}</span></div>`;
+    return `<div class="prop-head"><span class="type-icon">${icon(ICON[el.type])}</span><input type="text" data-prop="name" value="${esc(el.name)}" aria-label="Element name"><span class="kind">${esc(el.type[0].toUpperCase() + el.type.slice(1))}</span></div>`;
   },
   posHtml(el, { rotation = true, extra = '' } = {}) {
     const dpi = this.d.stock.dpi, step = (1 / trueDpmm(dpi)).toFixed(3);
@@ -2399,7 +2468,7 @@ Object.assign(Editor, {
     return `<div class="panel-section"><h3>Source</h3><div class="stack">
         <div style="display:flex;gap:10px;align-items:center">
           <img class="thumb" src="${esc(el.src)}" alt="">
-          <div style="min-width:0;flex:1"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(el.fileName || 'image')}</div><div class="muted num" style="font-size:11.5px">${el.natW} × ${el.natH} px</div></div>
+          <div style="min-width:0;flex:1"><div style="font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(el.fileName || 'image')}</div><div class="muted num" style="font-size:11.5px">${+el.natW} × ${+el.natH} px</div></div>
           <button class="btn" data-act="replace">Replace…</button>
         </div></div></div>
       <div class="panel-section"><h3>Black &amp; white <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">live on canvas</span></h3><div class="stack">
@@ -2449,25 +2518,28 @@ Object.assign(Editor, {
       if (side) { const c = el.x + el.w / 2; el.w = A; el.x = Math.round(c - A / 2); } else { const c = el.y + el.h / 2; el.h = A; el.y = Math.round(c - A / 2); }
     };
     switch (prop) {
-      case 'name': el.name = raw.trim() || el.name; break;
+      case 'name': el.name = raw.trim().slice(0, NAME_MAX) || el.name; break;
       case 'varName': {
-        const nv = raw.toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '') || el.varName;
+        const nv = cleanVarName(raw) || el.varName;
         if (final) { const old = el.varName; this.d.elements.forEach(e => { if (e.type === 'text' && e.isVar && e.varName === old) e.varName = nv; }); }
         break;
       }
       case 'shrink': case 'invert': case 'keepAspect': case 'fill': el[prop] = !!raw; break;
-      case 'sizePt': { const v = parseFloat(raw); if (v > 0) { el.sizePt = v; if (final) keepCentreAcross(); } break; }
-      case 'font': case 'weight': el[prop] = prop === 'weight' ? +raw : raw; if (final) keepCentreAcross(); break;
+      case 'sizePt': { const v = parseFloat(raw); if (v > 0) { el.sizePt = Math.max(SIZE_PT_MIN, Math.min(SIZE_PT_MAX, v)); if (final) keepCentreAcross(); } break; }
+      case 'font': if (FONT_LIST.includes(raw)) el.font = raw; if (final) keepCentreAcross(); break;
+      case 'weight': { const v = +raw; if (v >= WEIGHT_MIN && v <= WEIGHT_MAX) el.weight = v; if (final) keepCentreAcross(); break; }
+      case 'format': if (TEXT_FORMATS.includes(raw)) el.format = raw; break;
+      case 'text': el.text = String(raw).slice(0, TEXT_MAX); break;
+      case 'varLabel': case 'prefix': case 'suffix': case 'sample': el[prop] = String(raw).slice(0, SHORT_MAX); break;
       case 'threshold': { const v = Math.max(1, Math.min(99, parseFloat(raw) || 50)); el.threshold = v; $$('[data-prop=threshold]').forEach(i => { if (i !== document.activeElement) i.value = v; }); break; }
       case 'fx': case 'fy': { const v = parseFloat(raw); el[prop] = isFinite(v) ? Math.max(-1, Math.min(1, v)) : 0; break; }
       case 'stretchX': case 'stretchY': { const v = parseFloat(raw); if (v >= 20 && v <= 400) el[prop] = v / 100; break; }
-      case 'stroke': el.stroke = Math.max(1, parseInt(raw, 10) || 1); break;
-      case 'thickness': { const t = Math.max(1, parseInt(raw, 10) || 1); if (el.w >= el.h) el.h = t; else el.w = t; break; }
-      default: el[prop] = raw;
+      case 'stroke': el.stroke = Math.max(1, clampEl(parseInt(raw, 10) || 1)); break;
+      case 'thickness': { const t = Math.max(1, clampEl(parseInt(raw, 10) || 1)); if (el.w >= el.h) el.h = t; else el.w = t; break; }
     }
   },
   setPos(el, k, mm) {
-    const v = Math.round((parseFloat(mm) || 0) * trueDpmm(this.d.stock.dpi));
+    const v = clampEl(Math.round((parseFloat(mm) || 0) * trueDpmm(this.d.stock.dpi)));
     if (k === 'w' || k === 'h') {
       const nv = Math.max(1, v);
       if (el.type === 'image' && el.keepAspect) { const r = el.h / el.w; if (k === 'w') { el.w = nv; el.h = Math.max(1, Math.round(nv * r)); } else { el.h = nv; el.w = Math.max(1, Math.round(nv / r)); } }
@@ -2589,7 +2661,7 @@ Object.assign(Editor, {
     $('#dpi').addEventListener('change', e => {
       const nd = +e.target.value, k = trueDpmm(nd) / trueDpmm(this.d.stock.dpi), st = this.d.stock;
       st.W = clampDots(st.W * k); st.H = clampDots(st.H * k);          // the same millimetres at the other pitch
-      this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -1e6, Math.round(el[p] * k))));
+      this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -ELEMENT_DOTS_MAX, clampEl(Math.round(el[p] * k)))));
       this.d.stock.dpi = nd; relayout();
     });
     $('#feed').addEventListener('change', e => { this.d.stock.feed = e.target.value; this.commit({ fromPanel: true }); });

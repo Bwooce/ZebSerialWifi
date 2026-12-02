@@ -13,9 +13,12 @@ assert.ok(block, 'designer.html has no geometry:begin ... geometry:end block');
 const Geom = vm.runInNewContext("'use strict';\n" + block[1] + '\nGeom;', {});
 const dblock = page.match(/\/\* designs:begin \*\/([\s\S]*?)\/\* designs:end \*\//);
 assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
-const D = vm.runInNewContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, dotsPerMm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
-  designIdOk, makeDesignId, newStock, normaliseDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
-  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM });`, {});
+const ctx = vm.createContext({});
+const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, dotsPerMm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
+  designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
+  mergeIndex, pickFirst, utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
+  DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
+const CtxObject = vm.runInContext('Object', ctx);
 // objects made in the other context have its prototypes, so compare plain copies
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const same = (a, b) => assert.deepEqual(plain(a), b);
@@ -388,4 +391,133 @@ test('fit: resolution first, then no reading', () => {
   assert.match(D.fitCheck(design(203, 100, 100), { dpmm: 24, dpi: null, wMm: 0, lMm: 0 }, null).why[0], /not supported/);
   const none = D.fitCheck(design(203, 100, 100), null, null);
   assert.equal(none.ok, true); assert.equal(none.checked, false);
+});
+
+
+// ---------------- the sanitiser: files, the store and the index are rebuilt from known keys ----------------
+const okBox = (more = {}) => ({ type: 'box', x: 0, y: 0, w: 5, h: 5, ...more });
+const fileOf = (elements, more = {}) => JSON.stringify({ stock: { W: 192, H: 216, dpi: 203 }, elements, ...more });
+const refused = (text, why) => { const r = D.parseDesignFile(text); assert.equal(r.ok, false, text.slice(0, 120)); if (why) assert.match(r.why, why); return r; };
+
+test('sanitiser: a string in a true/false field is refused, and its text appears nowhere', () => {
+  // the review's payload: "locked" holding markup that would close an attribute and add an element
+  const payload = '"><img src=x onerror=alert(1)>';
+  const text = fileOf([{ id: 'e1', type: 'text', text: 'Hi', x: 1, y: 1, w: 50, h: 20, locked: payload }]);
+  const r = refused(text, /element 1 has a bad locked/);
+  assert.ok(!r.why.includes('<img') && !r.why.includes('onerror'), r.why);
+  // the same body read back from the store goes through the same rules
+  assert.throws(() => D.normaliseDesign(JSON.parse(text)), /bad locked/);
+  // every true/false field of every type
+  for (const [type, k] of [['text', 'hidden'], ['text', 'locked'], ['text', 'isVar'], ['text', 'shrink'], ['image', 'invert'],
+                           ['image', 'keepAspect'], ['box', 'fill']]) {
+    refused(fileOf([{ type, x: 0, y: 0, w: 5, h: 5, [k]: 'true' }]), new RegExp('bad ' + k));
+    refused(fileOf([{ type, x: 0, y: 0, w: 5, h: 5, [k]: 1 }]), new RegExp('bad ' + k));
+  }
+  // real booleans are kept as they are
+  const d = D.normaliseDesign(JSON.parse(fileOf([okBox({ locked: true, hidden: false, fill: true })])));
+  assert.equal(d.elements[0].locked, true); assert.equal(d.elements[0].hidden, false); assert.equal(d.elements[0].fill, true);
+});
+
+test('sanitiser: __proto__ in a file changes no prototype and adds nothing', () => {
+  const text = '{"__proto__": {"polluted": 1}, "stock": {"W": 192, "H": 216, "dpi": 203, "__proto__": {"W": 9}},' +
+    ' "elements": [{"type": "box", "x": 1, "y": 2, "w": 30, "h": 40, "__proto__": {"fx": "<b>x</b>", "stroke": "<i>", "polluted": 1}},' +
+    ' {"type": "text", "constructor": {"prototype": {"polluted": 1}}, "prototype": 5, "x": 0, "y": 0, "w": 5, "h": 5}]}';
+  const r = D.parseDesignFile(text);
+  assert.equal(r.ok, true, r.why);
+  const [box, txt] = r.design.elements;
+  // each object is a plain object of the page's own, holding only known keys
+  for (const o of [r.design, r.design.stock, box, txt]) {
+    assert.equal(CtxObject.getPrototypeOf(o), CtxObject.prototype);
+    assert.equal(o.polluted, undefined);
+    assert.equal(Object.prototype.hasOwnProperty.call(o, '__proto__'), false);
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(txt, 'constructor'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(txt, 'prototype'), false);
+  // the element's fx and stroke are its own defaults, not the values under __proto__
+  assert.equal(box.fx, 0); assert.equal(box.stroke, 2);
+  assert.equal(r.design.stock.W, 192);
+  // no prototype anywhere was changed
+  assert.equal(vm.runInContext('({}).polluted', ctx), undefined);
+  assert.equal(({}).polluted, undefined);
+  // the index and the stored settings are rebuilt the same way
+  const idx = D.cleanIndex(JSON.parse('[{"id": "d-a", "name": "A", "dpi": 203, "W": 10, "H": 10, "lastUsed": 1, "__proto__": {"polluted": 1}, "x": 1}]'));
+  same(idx, [{ id: 'd-a', name: 'A', dpi: 203, W: 10, H: 10, lastUsed: 1 }]);
+  assert.equal(idx[0].polluted, undefined);
+  const prefs = D.cleanPrefs(JSON.parse('{"__proto__": {"grid": false}, "fit": {"__proto__": {"trim": false}}}'));
+  assert.equal(prefs.grid, true); assert.equal(prefs.fit.trim, true);
+});
+
+test('sanitiser: unknown keys are gone, at every level', () => {
+  const r = D.parseDesignFile(JSON.stringify({ format: 'zebserial-label-design', fileVersion: 1, name: 'N', extra: 1, script: '<b>',
+    stock: { W: 192, H: 216, dpi: 203, colour: 'red' }, elements: [okBox({ onclick: 'alert(1)', style: 'x', fx: 0.5 })] }));
+  assert.equal(r.ok, true);
+  same(Object.keys(r.design).sort(), ['elements', 'id', 'name', 'stock', 'version']);
+  same(Object.keys(r.design.stock).sort(), ['H', 'W', 'dpi', 'feed', 'presetId']);
+  same(Object.keys(r.design.elements[0]).sort(), ['fill', 'fx', 'fy', 'h', 'hidden', 'id', 'locked', 'name', 'rot', 'stroke', 'type', 'w', 'x', 'y']);
+  // a known key the drawing reads keeps a good value: fx 0.5 dot
+  assert.equal(r.design.elements[0].fx, 0.5);
+  assert.ok(!JSON.stringify(r.design).includes('onclick') && !JSON.stringify(r.design).includes('colour'));
+});
+
+test('sanitiser: fx and other drawn numbers must be numbers within their limits', () => {
+  refused(fileOf([okBox({ fx: '<b>x</b>' })]), /bad fx/);
+  refused(fileOf([okBox({ fy: 2 })]), /bad fy/);                      // a sub-dot shift is at most 1 dot
+  refused(fileOf([okBox({ stroke: '<i>' })]), /bad stroke/);
+  refused(fileOf([{ type: 'text', x: 0, y: 0, w: 5, h: 5, sizePt: 0 }]), /bad sizePt/);
+  refused(fileOf([{ type: 'text', x: 0, y: 0, w: 5, h: 5, font: 'x"; color: red' }]), /bad font/);
+  refused(fileOf([{ type: 'text', x: 0, y: 0, w: 5, h: 5, format: '<b>' }]), /bad format/);
+  refused(fileOf([{ type: 'text', x: 0, y: 0, w: 5, h: 5, align: 'centre' }]), /bad align/);
+  refused(fileOf([okBox({ rot: 45 })]), /bad rot/);
+  refused(fileOf([okBox({ rot: '90' })]), /bad rot/);
+  refused(fileOf([okBox()], { stock: { W: 192, H: 216, dpi: 203, feed: 'sideways' } }), /bad feed/);
+  refused(fileOf([okBox()], { stock: { W: 192, H: 216, dpi: 600 } }), /not 203 or 300/);
+});
+
+test('sanitiser: image sources other than inline rasters are refused', () => {
+  for (const src of ['javascript:alert(1)', 'http://example.com/a.png', 'https://example.com/a.png', 'data:text/html;base64,PHNjcmlwdD4=',
+                     'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,AA"><script>', 'data:image/png,raw', 7]) {
+    refused(fileOf([{ type: 'image', x: 0, y: 0, w: 5, h: 5, src }]), /not an inline PNG, JPEG, GIF or WebP image/);
+  }
+  for (const src of ['data:image/png;base64,iVBORw0KGgo=', 'data:image/jpeg;base64,/9j/4A==', 'data:image/gif;base64,R0lG', 'data:image/webp;base64,UklG', ''])
+    assert.equal(D.parseDesignFile(fileOf([{ type: 'image', x: 0, y: 0, w: 5, h: 5, src }])).ok, true, src);
+});
+
+test('sanitiser: NaN, Infinity and absurd sizes are refused', () => {
+  // NaN and Infinity cannot be written in JSON, so they are given as objects, as a stored body could hold them after a bad edit
+  const obj = (el, stock = { W: 192, H: 216, dpi: 203 }) => ({ stock, elements: [el] });
+  for (const v of [NaN, Infinity, -Infinity, 1e9]) {
+    for (const k of ['x', 'y', 'w', 'h']) assert.throws(() => D.normaliseDesign(obj(okBox({ [k]: v }))), new RegExp('bad ' + k), k + ' ' + v);
+    assert.throws(() => D.normaliseDesign(obj(okBox(), { W: v, H: 216, dpi: 203 })), /bad label size/, 'W ' + v);
+  }
+  refused(fileOf([okBox({ w: 1e9 })]), /bad w/);
+  refused(JSON.stringify({ stock: { W: 1e9, H: 216 }, elements: [] }), /bad label size/);
+  refused(JSON.stringify({ stock: { wMm: 1e9, lMm: 27 }, elements: [] }), /bad label size/);
+  // the largest values allowed pass: ELEMENT_DOTS_MAX on an element, 12000 dots on a label side
+  assert.equal(D.ELEMENT_DOTS_MAX, 24000);
+  assert.equal(D.parseDesignFile(fileOf([okBox({ x: -24000, w: 24000 })], { stock: { W: 12000, H: 12000 } })).ok, true);
+});
+
+test('sanitiser: too many elements are refused, the limit is DESIGN_ELEMENTS_MAX (500)', () => {
+  assert.equal(D.DESIGN_ELEMENTS_MAX, 500);
+  const many = n => JSON.stringify({ stock: { W: 100, H: 100 }, elements: new Array(n).fill(okBox()) });
+  refused(many(100000), /too many elements/);
+  refused(many(501), /too many elements/);
+  assert.equal(D.parseDesignFile(many(500)).ok, true);
+});
+
+test('sanitiser: ids and names are checked and cut', () => {
+  const r = D.parseDesignFile(JSON.stringify({ id: '__proto__', name: 'n'.repeat(300), stock: { W: 100, H: 100, presetId: { a: 1 } },
+    elements: [okBox({ id: '__proto__', name: 'm'.repeat(300) }), okBox({ id: 'constructor' })] }));
+  assert.equal(r.ok, true);
+  assert.ok(D.designIdOk(r.design.id) && r.design.id !== '__proto__');
+  assert.equal(r.design.name.length, D.NAME_MAX);
+  assert.equal(r.design.stock.presetId, null);                          // an object is not an id
+  assert.notEqual(r.design.elements[0].id, '__proto__'); assert.notEqual(r.design.elements[1].id, 'constructor');
+  assert.equal(r.design.elements[0].name.length, D.NAME_MAX);
+  for (const [pid, want] of [['s-starter', 's-starter'], [42, null], ['a b', null], ['__proto__', null], [null, null]])
+    assert.equal(D.normaliseDesign({ stock: { W: 100, H: 100, presetId: pid }, elements: [] }).stock.presetId, want, String(pid));
+  refused(JSON.stringify({ name: { x: 1 }, stock: { W: 100, H: 100 }, elements: [] }), /bad name/);
+  // a variable name is made as the page makes one: capitals, digits and underscores
+  assert.equal(D.normaliseDesign({ stock: { W: 100, H: 100 }, elements: [{ type: 'text', isVar: true, varName: 'a"b<' }] }).elements[0].varName, 'A_B');
+  assert.equal(D.designIdOk('__proto__'), false); assert.equal(D.designIdOk('constructor'), false);
 });
