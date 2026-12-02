@@ -158,6 +158,8 @@ No `storage` partition (old table), or a failed mount (section 2):
   194 KB at the lowest with four clients loading pages at once, largest free block 216 KB. Four busy connections
   cost about 38 KB, so eight leave well over 100 KB. The single server task stays: requests still run one at a
   time, and a print job still holds up other pages until it has drained. A print queue is not part of this change.
+  TCP keep-alive is switched on (30 s idle, then 3 probes 5 s apart), so a client that left the network without
+  closing frees its connection in about 45 s; the server has no idle timeout of its own.
 - `web_start()` sets `uri_match_fn` to the wildcard matcher and raises `max_uri_handlers` from 24 to 32. Handlers
   go from 22 to 30: `/status`, `/labels/*`, three for `/api/store/*`, `GET` and `POST` on `/api/labels`, and
   `/store_erase`.

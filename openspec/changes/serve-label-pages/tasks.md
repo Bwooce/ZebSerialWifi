@@ -190,7 +190,8 @@ in stage 2.
 `/store_erase`; `store_unavailable(req)`; `send_store_section(req)` on the Bridge page; `#define STORE_CHUNK 1024`.
 
 - [ ] 1.5.1 In `web_start()`: `cfg.max_uri_handlers = 32; cfg.uri_match_fn = httpd_uri_match_wildcard;
-      cfg.max_open_sockets = 8;`, and `CONFIG_LWIP_MAX_SOCKETS=20` in `sdkconfig.defaults` (delete
+      cfg.max_open_sockets = 8; cfg.keep_alive_enable = true; cfg.keep_alive_idle = 30;
+      cfg.keep_alive_interval = 5; cfg.keep_alive_count = 3;`, and `CONFIG_LWIP_MAX_SOCKETS=20` in `sdkconfig.defaults` (delete
       `firmware/sdkconfig` so the default takes effect). Build, flash by OTA to the bench bridge and confirm
       `GET /printerx` is still 404 and every existing page still loads.
 - [ ] 1.5.1a Bench: read `heap` from `/api/status` when idle, then run eight clients loading pages at once

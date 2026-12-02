@@ -1,7 +1,9 @@
 ## MODIFIED Requirements
 
 ### Requirement: HTTP server configuration
-The bridge SHALL start one ESP-IDF HTTP server from `HTTPD_DEFAULT_CONFIG()` with these changes: `max_open_sockets` 8,
+The bridge SHALL start one ESP-IDF HTTP server from `HTTPD_DEFAULT_CONFIG()` with these changes: `max_open_sockets` 8, TCP keep-alive on
+(`keep_alive_idle` 30 s, `keep_alive_interval` 5 s, `keep_alive_count` 3, so a client that vanished is dropped
+after about 45 s),
 `stack_size` 8192 bytes, `lru_purge_enable` true, `max_uri_handlers` 32 and `uri_match_fn` set to
 `httpd_uri_match_wildcard`. All other fields keep the ESP-IDF defaults (as read in ESP-IDF 6.1), so the server
 listens on TCP port 80. `CONFIG_LWIP_MAX_SOCKETS` SHALL be 20, to leave room for the server's connections and its
