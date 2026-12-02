@@ -2050,6 +2050,9 @@ static esp_err_t store_list(httpd_req_t *req, const char *coll)
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (httpd_resp_send_chunk(req, "{\"items\":[", HTTPD_RESP_USE_STRLEN) != ESP_OK) {
+        if (d != NULL) {
+            closedir(d);
+        }
         return ESP_FAIL;
     }
     bool first = true;
@@ -2200,6 +2203,7 @@ static esp_err_t store_put(httpd_req_t *req)
             fclose(f);
             free(buf);
             unlink(tmp);
+            httpd_resp_set_hdr(req, "Connection", "close");
             store_reply(req, "408 Request Timeout", "The upload took too long and was dropped.\n");
             return ESP_FAIL;
         }
