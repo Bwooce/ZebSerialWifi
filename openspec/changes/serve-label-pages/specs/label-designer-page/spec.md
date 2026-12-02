@@ -60,10 +60,10 @@ of the box it is placed in. An image already smaller SHALL be stored as it is.
 
 ### Requirement: Design opened first
 On opening, the Designer SHALL open the most recently used design that uses the loaded stock preset, else one
-whose length is within 2 mm of that preset's printable length, else one within 2 mm of the reported label length,
-else the starter design. With no reading it SHALL open the most recently used design.
+whose length is within `OPEN_FIRST_MM` (2 mm) of that preset's printable length, else one within `OPEN_FIRST_MM` of the
+reported label length, else the starter design. With no reading it SHALL open the most recently used design.
 
-**Source**: `firmware/main/pages/designer.html` `openFirst()`, `pickFirst()`
+**Source**: `firmware/main/pages/designer.html` `openFirst()`, `pickFirst()`, `OPEN_FIRST_MM`; `tools/test_designer.mjs`
 
 #### Scenario: Roll with a known design
 - **GIVEN** design P was last used on the 60.6 mm stock
@@ -71,71 +71,132 @@ else the starter design. With no reading it SHALL open the most recently used de
 - **THEN** it SHALL open P
 
 ### Requirement: Starter design
-The starter design SHALL be one text element on the label the printer reports, or on `STARTER_W_MM` x
-`STARTER_L_MM` (50 x 25 mm) at 203 dpi when nothing is reported. The page SHALL hold no built-in design, image or
-stock preset that belongs to a particular business.
+The starter design SHALL be one text element on the label the printer reports, in the printer's own dots, when it
+reports 8 or 12 dots/mm and a label size. Otherwise it SHALL be `STARTER_W_MM` x `STARTER_L_MM` (50 x 25 mm) at the
+true pitch of the reported resolution: 300 dpi when the printer reports 12 dots/mm, else 203 dpi. The page SHALL hold
+no built-in design, image or stock preset that belongs to a particular business.
 
-**Source**: `firmware/main/pages/designer.html` `starterDesign()`, `STARTER_W_MM`, `STARTER_L_MM`
+**Source**: `firmware/main/pages/designer.html` `starterDesign()`, `newStock()`, `STARTER_W_MM`, `STARTER_L_MM`; `tools/test_designer.mjs`
 
 #### Scenario: Fresh bridge
 - **WHEN** the Designer opens with an empty store and no reading
-- **THEN** it SHALL show a 50 x 25 mm label with one text element
+- **THEN** it SHALL show a 50 x 25 mm label at 203 dpi (400 x 200 dots) with one text element
+
+#### Scenario: Printer read, no label size
+- **WHEN** the printer reports 12 dots/mm and no label length
+- **THEN** the starter SHALL be 50 x 25 mm at 300 dpi (591 x 295 dots)
 
 ### Requirement: Design resolution
 Every design SHALL record the resolution it was drawn at, 203 or 300 dpi, and its label size in dots. The design
-list SHALL show the resolution. Printing a design on a printer of the other resolution MUST be refused with a
-sentence that names both. On a printer that is neither 203 nor 300 dpi the page SHALL say the resolution is not
-supported and SHALL NOT print.
+list SHALL show the resolution. Printing on a printer of the other resolution MUST be refused with a sentence that
+names both. On a printer that is neither, the page SHALL say so and SHALL NOT print. Millimetres SHALL use the true
+dots per mm of the resolution: 8 at 203 dpi, 300 / 25.4 at 300 dpi (`trueDpmm()`).
 
-**Source**: `firmware/main/pages/designer.html` `fitCheck()`, `checkFit()`, `normaliseDesign()`
+**Source**: `firmware/main/pages/designer.html` `fitCheck()`, `checkFit()`, `trueDpmm()`, `dotsToMm()`, `mmToDots()`, `cleanDesign()`; `tools/test_designer.mjs`
 
 #### Scenario: 203 dpi design on the GX430t
 - **WHEN** a 203 dpi design is printed to a 300 dpi printer
 - **THEN** the page SHALL refuse, saying the design is 203 dpi and the printer is 300 dpi
+
+#### Scenario: Printer of another resolution
+- **WHEN** the printer reports 24 dots/mm
+- **THEN** the page SHALL say that resolution is not supported and SHALL NOT print
 
 ### Requirement: Dots are the design's unit
 Element positions and sizes SHALL be in dots. A design file made by the stand-alone page SHALL keep its label size
 in dots as that page computed it (8 dots/mm at 203 dpi, 12 at 300), so it prints dot for dot as before. The true
 pitch from the kit SHALL be used for showing millimetres, matching stocks and sizing new designs and presets.
 
-**Source**: `firmware/main/pages/designer.html` `normaliseDesign()`, `labelDots()`
+**Source**: `firmware/main/pages/designer.html` `cleanDesign()`, `nominalDots()`, `labelDots()`, `trueDpmm()`
 
 #### Scenario: Old 300 dpi file
 - **WHEN** a file with a 24 mm wide label at 300 dpi and no size in dots is opened
 - **THEN** its label SHALL be 288 dots wide (24 x 12), as the stand-alone page printed it
 
 ### Requirement: Design files
-The page SHALL download a design as one JSON file holding its elements, embedded images, resolution, label size in
-dots and print setting overrides, and SHALL open such a file as a new or replaced design. A file that is not a
-design MUST be refused with a sentence and MUST leave the store unchanged.
+"Download design" SHALL save a design as one JSON file: a format marker (`DESIGN_FORMAT`), `fileVersion`
+(`DESIGN_FILE_VERSION`) and the design. "Open design file" SHALL open a file as a new, unsaved design with a new id. A
+file of another format, a newer `fileVersion`, over `DESIGN_FILE_MAX` (16 MB) or not a design MUST be refused with a
+sentence and leave the store unchanged. A file with no marker, from the stand-alone page, SHALL open.
 
-**Source**: `firmware/main/pages/designer.html` `downloadDesign()`, `designFile()`, `openDesignFile()`, `parseDesignFile()`, `normaliseDesign()`
+**Source**: `firmware/main/pages/designer.html` `downloadDesign()`, `designFile()`, `openDesignFile()`, `parseDesignFile()`, `cleanDesign()`, `DESIGN_FORMAT`, `DESIGN_FILE_VERSION`, `DESIGN_FILE_MAX`, `NOT_A_DESIGN`; `tools/test_designer.mjs`
 
 #### Scenario: Not a design
 - **WHEN** the user opens a JSON file with no `elements` array
 - **THEN** the page SHALL say "Not a label design file" and save nothing
 
-### Requirement: Managing stock presets
-The Designer SHALL create, edit and delete stock presets, including their print settings. When the printer reports
-a length no preset matches, it SHALL offer to create one from the reported print width and label length. A design
-MAY override darkness and speed.
+#### Scenario: File from a newer page
+- **WHEN** a file has a `fileVersion` above `DESIGN_FILE_VERSION`
+- **THEN** the page SHALL refuse it, saying it is from a newer page
 
-**Source**: `firmware/main/pages/designer.html` `openPresetEditor()`, `presetCheck()`, `presetFromPrinter()`; `firmware/main/pages/kit.js` `Kit.stocks`, `cleanStock()`
+#### Scenario: Round trip
+- **WHEN** a design is downloaded and the file is opened
+- **THEN** the new design SHALL hold the same elements, label size and overrides under a new id
+
+### Requirement: Managing stock presets
+The Designer SHALL create, edit and delete stock presets, including their print settings, each field checked as it
+is entered: a name; printable width and length from `PRESET_MM_MIN` (1) to `PRESET_MM_MAX` (1500) mm; a blank pitch or
+one not under the length; a start from `PRESET_OFFSET_MIN_MM` (-2) to `PRESET_OFFSET_MAX_MM` (20) mm; darkness 0 to
+30; print speed from 2 to the printer's range (`speedMax()`); and the method and tracking from lists. A blank
+setting is the printer's own.
+
+**Source**: `firmware/main/pages/designer.html` `openPresetEditor()`, `presetCheck()`, `speedMax()`, `PRESET_MM_MIN`, `PRESET_MM_MAX`, `PRESET_OFFSET_MIN_MM`, `PRESET_OFFSET_MAX_MM`; `firmware/main/pages/kit.js` `Kit.stocks`, `cleanStock()`; `tools/test_designer.mjs`
+
+#### Scenario: Speed too fast
+- **WHEN** a preset form holds speed 6 and the printer reports 12 dots/mm
+- **THEN** the page SHALL refuse it, naming the range 2 to 4
+
+### Requirement: Preset from the printer
+When the printer reports a label length and no preset matches, the Designer SHALL offer to create one. The offer SHALL
+need only the length: a missing width leaves the width for the user to fill in. The form SHALL hold millimetres to
+0.01 that give the reported dots back, no pitch, a start of 0 and every setting the printer's. Saved, the preset
+SHALL be the loaded stock and the open design SHALL be linked to it when their sizes match.
+
+**Source**: `firmware/main/pages/designer.html` `presetFromPrinter()`, `offerPreset()`, `mmForDots()`, `afterPresetSave()`; `tools/test_designer.mjs`
 
 #### Scenario: New roll
 - **WHEN** the printer reports 40 mm and no preset matches
 - **THEN** the page SHALL offer a new preset filled in with the reported width and 40 mm
 
-### Requirement: Check before printing
-Before printing the Designer SHALL refuse, with the reasons, when the design does not fit the loaded stock, when
-the resolutions differ, or when the printer state shows the head open, media out or paused. With no reading it
-SHALL print after saying the stock could not be checked.
+### Requirement: Design overrides
+A design MAY override darkness and speed for itself. The override SHALL replace the stock's value for that design's
+prints only. A speed override outside the range of the design's resolution MUST be refused in a file and reset when
+the design's resolution changes.
 
-**Source**: `firmware/main/pages/designer.html` `fitCheck()`, `checkFit()`, `FIT_TOL_MM`; `firmware/main/pages/kit.js` `Kit.refresh()`
+**Source**: `firmware/main/pages/designer.html` `cleanDesign()` (`override`), `overrideAtDpi()`, `settingsLine()`; `tools/test_designer.mjs`
+
+#### Scenario: Override wins
+- **GIVEN** a stock with darkness 18 and a design with darkness 24
+- **WHEN** the design is printed
+- **THEN** the job SHALL start with `~SD24`
+
+### Requirement: What a print sends is shown
+Beside the Print button the Designer SHALL say what a print sends, from `Kit.settingsPlan()`: each setting and
+whether it comes from the design or the stock, any speed left out for being outside the printer's range, and, when no
+preset is loaded, that each label sets `^MNY`. With nothing set it SHALL say that the printer's own settings are used.
+
+**Source**: `firmware/main/pages/designer.html` `settingsLine()`, `refreshPrintGate()`; `firmware/main/pages/kit.js` `settingsPlan()`, `bodyTracking()`; `tools/test_designer.mjs`
+
+#### Scenario: No preset loaded
+- **WHEN** no stock preset matches the loaded labels
+- **THEN** the line SHALL say that each label also sets `^MNY`
+
+### Requirement: Check before printing
+Before printing the Designer SHALL refresh the reading and refuse, with the reasons, when the resolutions differ or
+the design does not fit. Fit SHALL be judged in mm: a side may exceed the smaller of the reported label side and the
+loaded stock's printable side by at most `FIT_TOL_MM` (1 mm). A head open, labels out or paused state refuses the
+print through the kit (label-pages, Print blocked on a fresh printer state). With no reading it SHALL print after
+saying the stock could not be checked.
+
+**Source**: `firmware/main/pages/designer.html` `fitCheck()`, `checkFit()`, `refreshPrintGate()`, `FIT_TOL_MM`, `mmPair()`; `firmware/main/pages/kit.js` `Kit.print()`; `tools/test_designer.mjs`
 
 #### Scenario: Design too long
 - **WHEN** a 60 mm long design is printed with a 27 mm printable stock loaded
 - **THEN** the page SHALL refuse and name both lengths
+
+#### Scenario: Design one dot over
+- **WHEN** a 60 x 40 mm design at 300 dpi (709 x 472 dots) is printed on a 60 x 40 mm label
+- **THEN** the page SHALL print, because the difference is inside `FIT_TOL_MM`
 
 ### Requirement: Designs are rebuilt from known fields
 A design read from a file or from the store SHALL be rebuilt from its known fields only, each checked by type and

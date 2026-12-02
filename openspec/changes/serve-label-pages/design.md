@@ -1,7 +1,8 @@
 # Design: label pages served by the bridge
 
-Status: draft for approval, 2 December 2026. Lines marked "(call)" are choices made while writing this up, not
-things the owner asked for; they are open to correction.
+Status: built, 2 December 2026, and still open: the change is archived after the bridge has had its one-off USB flash
+and the store has been tested on real hardware. Lines marked "(call)" are choices made while writing this up, not
+things the owner asked for; they are open to correction. Where this document and the code disagree, the code wins.
 
 ## Intent
 
@@ -24,7 +25,9 @@ the back room.
 - Uploading or editing pages on the bridge without a firmware build.
 - User accounts, or protecting designs from other people on the network. Port 9100 and `/pstprnt` are already open
   to the network.
-- Merging edits made on two devices at once. The last save wins.
+- Merging the contents of a design edited on two devices at once. The Designer asks before it saves over a change
+  made elsewhere, and a later save wins. The index of designs is merged by id, so two devices do not lose each
+  other's entries.
 - Bulk backup and restore of the store. The Designer's existing "download design" and "open design file" stay and
   are the way to keep a copy.
 - Label pages for EPL, CPCL or line-print printers. The pages produce ZPL only, as the bridge does.
@@ -40,9 +43,11 @@ the back room.
 
 ## Constraints
 
-- 4 MB flash. The app image is 1,088,160 bytes today. The two pages and the kit add about 70 KB gzipped (Fabric.js, 87 KB gzipped, was dropped: see the Designer section).
+- 4 MB flash. The app image was 1,088,160 bytes before this change and is 0x12d750 (1,230,672) bytes as built, 28 % of
+  the 0x1A0000 slot free. The pages add 93 KB gzipped: `designer.html` 67.7 KB, `cable.html` 15.9 KB, `kit.js`
+  9.8 KB (Fabric.js, 87 KB gzipped, was dropped: see the Designer section).
 - The partition table changes only over USB. NVS must stay at 0x9000, size 0x6000.
-- One HTTP server task runs every handler; four open sockets; 8192-byte handler stack; no large buffers on the
+- One HTTP server task runs every handler; eight open sockets; 30 of 32 handlers; 8192-byte handler stack; no large buffers on the
   stack. A handler must not wait on the printer except where one already does.
 - The printer's configuration (`^HH`) is cached for `CFG_MAX_AGE_MS`; reading it wakes the printer and takes the
   link.
@@ -118,7 +123,8 @@ partition. That state is supported: see section 3.
 - A new module (`store.c`) owns it. Items are opaque bytes, addressed by collection and id.
   - collection: 1 to `STORE_NAME_MAX` (16) characters of `a-z 0-9 -`
   - id: 1 to `STORE_ID_MAX` (32) characters of `A-Z a-z 0-9 _ -`
-  - item size: at most `STORE_ITEM_MAX` (256 KB) (call; a design with a full-label image is the large case)
+  - item size: at most `STORE_ITEM_MAX` (256 KB) (call; a design with a full-label image is the large case); an
+    upload not finished within `STORE_PUT_MAX_MS` (60 s) is abandoned
   - Name checking is a pure function with host tests.
 - API, all under one wildcard route per method:
   - `GET /api/store/<collection>`: JSON list of `{id, size}`, plus `free` and `total` bytes.
@@ -130,14 +136,14 @@ partition. That state is supported: see section 3.
   existing forms do. On the setup access point every store route redirects to the setup page like other routes.
 - Collections in use at the start: `designs`, `stocks`, and `page-<name>` for a page's own settings and rows. The
   server does not interpret them.
-- How the Designer's list gets names and last-used times without reading every design is left to the builder (an
-  index item kept by the kit is the obvious way).
+- The Designer's list gets names and last-used times from an `index` item in `designs`, kept by the page (label-designer-page,
+  Designs on the bridge). The id `index` is reserved.
 
 ### 3. When there is no store
 
 No `storage` partition (old table), or a failed mount (section 2):
 
-- `GET /api/labels` reports `"store": false`.
+- `GET /api/labels` reports `"store": "absent"` (no partition) or `"failed"` (mount failed), and `"ready"` otherwise.
 - Store routes reply 503 with a plain sentence.
 - Label pages open and print as normal. Saving is switched off, with one notice that says the bridge needs its
   one-off USB flash and links to the README section. (call: no fallback to the browser's own storage, to avoid two
@@ -152,8 +158,10 @@ No `storage` partition (old table), or a failed mount (section 2):
 - The build gzips each file and embeds it (`EMBED_FILES`). Gzipping is a build step in CMake using Python, which
   ESP-IDF already requires.
 - One wildcard handler, `GET /labels/*`, serves them from a table: name, embedded data, content type. Replies carry
-  `Content-Encoding: gzip`. HTML is sent `no-cache`; scripts are requested with the firmware version in the query
-  and sent with a long `max-age`.
+  `Content-Encoding: gzip`. HTML is sent `no-cache`. Each page loads `kit.js?v=@KIT_V@`, where the build replaces `@KIT_V@` by the
+  first 8 hex characters of the SHA-256 of `kit.js` (the build fails when a page lacks the token), and the script is
+  sent with a long `max-age`, `immutable`. A page whose file is not embedded is not listed, recorded or chosen
+  (`label_page_served()`).
 - The page table (`label_pages.c`) is the single list of label pages: `{slug, title, general}`. `general` is true
   for the Designer only. `GET /api/labels` returns it, and the kit builds the Labels menu from it. Adding a page is a
   file in `pages/`, a line in `CMakeLists.txt` and a line in this table.
@@ -165,7 +173,8 @@ No `storage` partition (old table), or a failed mount (section 2):
   time, and a print job still holds up other pages until it has drained. A print queue is not part of this change.
   TCP keep-alive is switched on (30 s idle, then 3 probes 5 s apart), so a client that left the network without
   closing frees its connection in about 45 s; the server has no idle timeout of its own.
-- `web_start()` sets `uri_match_fn` to the wildcard matcher and raises `max_uri_handlers` from 24 to 32. Handlers
+- `web_start()` sets `uri_match_fn` to the wildcard matcher and raises `max_uri_handlers` from 24 to 32 (the `uris[]` table
+  holds 30). Handlers
   go from 22 to 30: `/status`, `/labels/*`, three for `/api/store/*`, `GET` and `POST` on `/api/labels`, and
   `/store_erase`.
 - `tools/check_page_js.py` checks the scripts in `firmware/main/pages/*.html` and `kit.js` in place of
@@ -186,8 +195,11 @@ One script every label page includes. It gives the page:
   There is no timer, so a label page left open in a tab does not keep a printer with a sleep timeout awake. The
   Designer's 30-second refresh goes. (call)
 - **Store:** get, put, list and delete over the store API.
-- **Print:** `POST /pstprnt`, same origin, so the page learns the real outcome. On success it reports the page as
-  used (section 6).
+- **Print:** `POST /pstprnt`, same origin, so the page learns the real outcome, as a `kind`: `sent`, `refused`,
+  `blocked`, `timeout` or `unreachable`. The time limit grows with the job (`KIT_PRINT_MS`, `KIT_PRINT_KB_MS`, at most
+  `KIT_PRINT_MAX_MS`). A fresh printer state (no older than `KIT_STATUS_FRESH_MS`) showing head open, labels out or
+  paused blocks the print unless the caller passes `force`; a caller that has just refreshed passes `fresh`. On
+  success the kit reports the page as used (section 6).
 - **Stock changed notice:** if the label length the printer reports stops matching the stock the page is working
   with, the kit shows a notice with a link to the page that `/` would now choose. It does not navigate by itself,
   so work in progress is not lost. (call)
@@ -201,9 +213,11 @@ One script every label page includes. It gives the page:
   (`printer_link_refresh_config()`), never at boot or after a roll change, and the cached reading never expires. So
   the printer link task gains these reads, none of them in an HTTP handler (call):
   - once after the printer is detected;
-  - after a head-closed transition seen in `~HS`, delayed by `CFG_SETTLE_MS` so a calibration on head close has
-    finished;
-  - after a calibration or a settings change sent from the Printer page;
+  - after a head-closed transition seen in `~HS`, and when the printer answers `~HS` again after silence (a Zebra with
+    its head open does not answer), each delayed by `CFG_SETTLE_MS` so a calibration on head close has finished;
+  - after a postponed setup of the printer completes;
+  - `CFG_SETTLE_MS` after the bridge sends the printer a command (`printer_link_send_zpl()`), such as a calibration
+    or a settings change from the Printer page;
   - when `GET /api/labels` finds the reading absent or older than `CFG_MAX_AGE_MS`: the handler returns what it has
     at once and asks the link task for a background read; the kit asks again after a short wait. Opening a label
     page therefore wakes a sleeping printer once, which is acceptable because the user is about to print.
@@ -212,10 +226,10 @@ One script every label page includes. It gives the page:
   wrong one; the kit's fresh read then shows the stock changed notice (section 5).
 - A small table in NVS (`label_last.c`): up to `LAST_MAX` (16) entries of `{length in 0.1 mm, page slug}`, most
   recent first. Matching is a pure function with host tests: an entry matches when its length is within
-  `STOCK_MATCH_MM` (2 mm, the Designer's existing tolerance) of the reported one, nearest first.
+  `STOCK_MATCH_DMM` (20, that is 2 mm, the Designer's existing tolerance) of the reported one, nearest first.
 - `POST /api/labels` with `used=<slug>` records the page against the current cached label length. The kit sends it
   after a successful print, since a print is the evidence that the page suits the roll. (call) An unknown slug is
-  refused. With no cached reading only the overall last page is recorded.
+  refused. With no cached reading nothing is recorded.
 - `GET /` on the station network, after the Host guard, replies `302` (`no-store`) to:
   1. the page of the matching entry, if a cached reading exists and an entry matches;
   2. else the Designer.
@@ -254,16 +268,18 @@ Moves to `firmware/main/pages/cable.html` with its layout logic unchanged. Diffe
 - The Designer supports 203 and 300 dpi printers, as now. On any other resolution it opens, says the resolution is
   not supported and does not print. (call)
 - The built-in `NotStickyPriceLabel` design, the `LOGO_SRC` image and the "Price tag with tail" seed stock are
-  removed. The starter is one text element on the stock the printer reports, or on 50 x 25 mm when nothing is
-  reported. There are no seed stocks; when the printer reports a length no preset matches, the page offers to
-  create a preset from the reported width and length.
+  removed. The starter is one text element on the stock the printer reports, or on 50 x 25 mm (at 300 dpi when the
+  printer reports 12 dots/mm and no label size, else 203 dpi). There are no seed stocks; when the printer reports a
+  length no preset matches, the page offers to create a preset from the reported length and, if reported, width.
 - The page is made light for a small server (added 2 December 2026 at the owner's request):
   - Saving is deliberate (Save, leaving the editor, before a print), with an "unsaved" mark between, so dragging
     an element does not write flash or queue requests. A failed save keeps the work and can be retried.
   - Opening the Designer costs the page, the kit, one `/api/labels` call, the design index and one design.
   - Imported images are scaled to the size they print at before they are stored.
-  - Fabric.js (two thirds of the page) is assessed for replacement by the page's own pointer handling at the start
-    of stage 3; if the editor's behaviour cannot be kept, it stays as a separately cached file. (call)
+  - Fabric.js (two thirds of the page) is gone. It was assessed at the start of stage 3 and replaced by the page's own
+    pointer handling, which the page's tests cover (`tools/test_designer.mjs`). The editor may feel different in
+    overlap picking, touch marquee, proportional corner drag and 24 px touch handles; the owner's original file stays
+    for comparison. (call)
 - "Download design" and "open design file" stay, as the way to keep a copy, move a design between bridges and
   bring the owner's price tag across. A design file is complete in itself: elements, embedded images, the
   resolution it was drawn at, its label size in dots and its print settings (section 9).
@@ -288,6 +304,14 @@ instead of being left to whatever the printer was last set to.
   last job set. Value ranges follow the `web-ui` "Printer setting ranges" requirement.
 - Position on the label (the preset's offset and the existing nudge) is handled as the stand-alone Designer does
   now.
+- A stored preset may hold speed 2 to 14 (`SPEED_MAX` in the kit), darkness 0 to 30. At print the kit leaves `^PR` out
+  when the speed is outside the range of the printer as last read (`PRINT_SPEED_MAX` 6, `PRINT_SPEED_MAX_12DPMM` 4),
+  and the page says so. The Designer's editor holds a preset to that printer range.
+- Media tracking is one decision, made by `bodyTracking()`: a label body carries `^MNY` only when no stock preset is
+  loaded, as the stand-alone pages did. With a preset loaded the body carries none, so it cannot undo the preset's
+  `^MNM` or `^MNN`, and an unset tracking leaves the printer's own setting in force.
+- Presets are kept as one array, `stocks/all`, rebuilt from known keys on every read (`cleanStock()`) and written
+  read-modify-write; an entry the kit cannot use is kept and listed so that it can be deleted.
 
 ### 10. Order of work
 
@@ -311,7 +335,8 @@ Three stages, each leaving a working bridge that can be released:
 - Host tests: new checks for store name validation and last-used matching; expectations come from the rules stated
   here (character sets, lengths, the 2 mm tolerance), not from running the code.
 - Firmware: `idf.py build` with no warnings, and the image within 0x1A0000.
-- Page JavaScript: `tools/check_page_js.py` over the new page files.
+- Page JavaScript: `tools/check_page_js.py` over the new page files, and the node tests `node --test tools/test_kit.mjs`
+  and `node --test tools/test_designer.mjs`.
 - On the bench bridge, with the running version matched to the commit:
   - USB flash of the new layout keeps the Wi-Fi network and bridge settings.
   - A later OTA update keeps the stored designs.
@@ -319,3 +344,21 @@ Three stages, each leaving a working bridge that can be released:
   - Old-table bridge with this firmware: pages print, saving is off with the notice.
   - Both pages print correctly placed labels on the GX430t, checked against a label printed by the current
     stand-alone pages.
+
+## Known deviations (to carry into the specs at archive)
+
+OpenSpec does not carry a Notes section of a delta into the main spec, so the gaps are listed here. Each is added as
+a bullet under Notes, Known deviations in the owning spec when the change is archived.
+
+- label-designer-page, Designs on the bridge: the times that decide whether a design was changed elsewhere (`saved`,
+  `lastUsed`) and that order the list are each device's own clock (`firmware/main/pages/designer.html:1824`,
+  `:1844`, `:2094`), and `editConflict()` (`:997`) compares them across devices. A device with a clock that is wrong
+  can miss a conflict or raise a false one.
+- label-designer-page, Print rows kept between visits: on `pagehide` the page sends its merged copy of
+  `page-designer/rows` in one keepalive PUT without reading it first (`designer.html:2151-2156`), so a change made on
+  another device in the same seconds is overwritten. A body over `Kit.KEEPALIVE_MAX` (64 KB) is not sent at all.
+- label-pages, Stock presets are written read-modify-write: two devices saving presets at once is last write wins,
+  because the read and the PUT are two requests (`firmware/main/pages/kit.js:503` `readRaw()`, `:512` `putStocks()`).
+- Not a requirement, recorded for the owner: the Designer sends an uncompressed `^GFA` (`designer.html:1241` `toHex()`,
+  `:1251` `labelBody()`), 42 KB for a 60 x 20 mm label, where the cable page's ASCII compression gives about 3 KB for
+  the same size. A long batch is slower than it needs to be. Candidate: reuse the cable page's row compression.

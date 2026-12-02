@@ -11,8 +11,8 @@ shared script (the kit) for navigation, printer facts, the store and printing. A
 HTTP store API holds everything the pages save. The bridge records which page was printed from on each label
 length, and `/` redirects by the cached `^HH` reading.
 
-**Tech stack:** ESP-IDF 6.1 (esp32c6), `esp_http_server`, `joltwallet/littlefs`, NVS; plain HTML and JavaScript,
-Fabric.js 5.3.0; host tests in C under ASan and UBSan; `node --check` and `node --test` for page scripts.
+**Tech stack:** ESP-IDF 6.1 (esp32c6), `esp_http_server`, `joltwallet/littlefs`, NVS; plain HTML and JavaScript
+(no drawing library: the Designer's own pointer handling); host tests in C under ASan and UBSan; `node --check` and `node --test` for page scripts.
 
 **Spec:** `design.md` and `proposal.md` in this folder, and the deltas under `specs/`. Read `design.md` first. The
 deltas are the acceptance criteria: each task names the requirements it must satisfy. `AGENTS.md` and
@@ -65,13 +65,13 @@ Each line is pinned by a test or bench step in the task named.
 
 **Files:** Modify `firmware/main/idf_component.yml`, `firmware/main/CMakeLists.txt`, `firmware/dependencies.lock`.
 
-- [ ] 1.1.1 Add `joltwallet/littlefs` (latest 1.x release that declares ESP-IDF 6 support) to the manifest and
+- [x] 1.1.1 Add `joltwallet/littlefs` (latest 1.x release that declares ESP-IDF 6 support) to the manifest and
       `littlefs` to `PRIV_REQUIRES`.
-- [ ] 1.1.2 `cd firmware && rm -f build/zebserial.bin && idf.py build 2>&1 | tee build.log`. Expected: builds, and
+- [x] 1.1.2 `cd firmware && rm -f build/zebserial.bin && idf.py build 2>&1 | tee build.log`. Expected: builds, and
       `grep -E '(^|[^-])[Ww]arning:' build.log` prints nothing.
-- [ ] 1.1.3 If it cannot build without warnings, stop and report. The fallback (ESP-IDF FAT with wear levelling
+- [x] 1.1.3 If it cannot build without warnings, stop and report. The fallback (ESP-IDF FAT with wear levelling
       behind the same `store.h`) is the owner's decision to take, since it changes a recorded design call.
-- [ ] 1.1.4 Commit: "Label store: add the LittleFS component".
+- [x] 1.1.4 Commit: "Label store: add the LittleFS component".
 
 ### Task 1.2: New partition table
 
@@ -80,13 +80,13 @@ Each line is pinned by a test or bench step in the task named.
 
 **Satisfies:** ota-updates "Two OTA app slots with bootloader rollback"; label-store "Storage partition".
 
-- [ ] 1.2.1 `partitions.csv`: `ota_0` 0x20000 size 0x1A0000; `ota_1` 0x1C0000 size 0x1A0000; new line
+- [x] 1.2.1 `partitions.csv`: `ota_0` 0x20000 size 0x1A0000; `ota_1` 0x1C0000 size 0x1A0000; new line
       `storage, data, littlefs, 0x360000, 0xA0000`. Update the file's comment to say why the slots shrank.
-- [ ] 1.2.2 Replace every 0x1E0000 and 1,966,080 outside `openspec/specs/` and `openspec/changes/archive/` with
+- [x] 1.2.2 Replace every 0x1E0000 and 1,966,080 outside `openspec/specs/` and `openspec/changes/archive/` with
       0x1A0000 and 1,703,936. Check: `grep -rn '1E0000\|1966080\|1,966,080' . --include='*.md' --include='*.yml'
       --include='*.yaml' --include='*.csv' | grep -v 'archive\|openspec/specs\|/build/'` prints nothing.
-- [ ] 1.2.3 Build. Expected: the partition size check passes and reports the app against 0x1A0000.
-- [ ] 1.2.4 Commit: "Flash layout: 0x1A0000 app slots and a 0xA0000 storage partition for the label store".
+- [x] 1.2.3 Build. Expected: the partition size check passes and reports the app against 0x1A0000.
+- [x] 1.2.4 Commit: "Flash layout: 0x1A0000 app slots and a 0xA0000 storage partition for the label store".
 
 ### Task 1.3: Store names (pure, host tested)
 
@@ -107,7 +107,7 @@ bool store_id_ok(const char *s);           /* 1..32 of A-Z a-z 0-9 _ - */
 bool store_split_path(const char *path, char coll[STORE_NAME_MAX + 1], char id[STORE_ID_MAX + 1]);
 ```
 
-- [ ] 1.3.1 Write `test_store_names()` and call it from `main()`:
+- [x] 1.3.1 Write `test_store_names()` and call it from `main()`:
 
 ```c
 CHECK(store_collection_ok("designs"));
@@ -135,10 +135,10 @@ CHECK(!store_split_path("designs/%2e%2e", c, i));
 CHECK(!store_split_path("../nvs", c, i));
 ```
 
-- [ ] 1.3.2 `make -C firmware/test_host`. Expected: fails to compile (functions not defined).
-- [ ] 1.3.3 Implement the three functions.
-- [ ] 1.3.4 `make -C firmware/test_host`. Expected: ends "N checks, 0 failures".
-- [ ] 1.3.5 Commit: "Label store: item name rules, with host tests".
+- [x] 1.3.2 `make -C firmware/test_host`. Expected: fails to compile (functions not defined).
+- [x] 1.3.3 Implement the three functions.
+- [x] 1.3.4 `make -C firmware/test_host`. Expected: ends "N checks, 0 failures".
+- [x] 1.3.5 Commit: "Label store: item name rules, with host tests".
 
 ### Task 1.4: The store module
 
@@ -167,13 +167,13 @@ bool store_usage(size_t *total, size_t *used);
 bool store_path(char *path, size_t len, const char *coll, const char *id, bool tmp, bool mk);
 ```
 
-- [ ] 1.4.1 Implement. `store_init()`: find the partition (none: `STORE_ABSENT`); read the flag; flag absent:
+- [x] 1.4.1 Implement. `store_init()`: find the partition (none: `STORE_ABSENT`); read the flag; flag absent:
       format, mount, set the flag; flag set: mount with `format_if_mount_failed = false`, failure gives
       `STORE_FAILED`. After a good mount, delete every `*.tmp` in every collection directory.
-- [ ] 1.4.2 Call `store_init()` in `app_main()` after `settings_init()` and `remote_log_init()`, so its log lines
+- [x] 1.4.2 Call `store_init()` in `app_main()` after `settings_init()` and `remote_log_init()`, so its log lines
       reach the remote log. It must not be wrapped in `ESP_ERROR_CHECK`.
-- [ ] 1.4.3 Build with no warnings.
-- [ ] 1.4.4 Commit: "Label store: mount LittleFS on the storage partition, formatting only on first use".
+- [x] 1.4.3 Build with no warnings.
+- [x] 1.4.4 Commit: "Label store: mount LittleFS on the storage partition, formatting only on first use".
 
 ### Task 1.5: Store API, erase control and server limits
 
@@ -189,40 +189,41 @@ in stage 2.
 **Produces:** handlers `store_get`, `store_put`, `store_delete` on `/api/store/*`; `store_erase_post` on
 `/store_erase`; `store_unavailable(req)`; `send_store_section(req)` on the Bridge page; `#define STORE_CHUNK 1024`.
 
-- [ ] 1.5.1 In `web_start()`: `cfg.max_uri_handlers = 32; cfg.uri_match_fn = httpd_uri_match_wildcard;
+- [x] 1.5.1 In `web_start()`: `cfg.max_uri_handlers = 32; cfg.uri_match_fn = httpd_uri_match_wildcard;
       cfg.max_open_sockets = 8; cfg.keep_alive_enable = true; cfg.keep_alive_idle = 30;
       cfg.keep_alive_interval = 5; cfg.keep_alive_count = 3;`, and `CONFIG_LWIP_MAX_SOCKETS=20` in `sdkconfig.defaults` (delete
       `firmware/sdkconfig` so the default takes effect). Build, flash by OTA to the bench bridge and confirm
       `GET /printerx` is still 404 and every existing page still loads.
-- [ ] 1.5.1a Bench: read `heap` from `/api/status` when idle, then run eight clients loading pages at once
+- [x] 1.5.1a Bench: read `heap` from `/api/status` when idle, then run eight clients loading pages at once
       (`for i in 1 2 3 4 5 6 7 8; do (for j in 1 2 3 4 5 6; do for u in / /printer /bridge /api/printer_config; do
       curl -s -m 10 -o /dev/null $B$u; done; done) & done; wait`) and read it again. Baseline with four
       connections on 76249bd: 232 KB free, lowest 194 KB. Expected: `heap.min` stays above 100 KB. If it does not,
       set the limit to 6 and say so.
-- [ ] 1.5.2 `store_get`: guard order `on_ap`, `host_allowed`, store state (503), name check (400). A collection
+- [x] 1.5.2 `store_get`: guard order `on_ap`, `host_allowed`, store state (503), name check (400). A collection
       path lists `{"items":[{"id","size"}],"free","total"}` skipping `*.tmp`; an item path streams the file with
       `Cache-Control: no-store` and `application/octet-stream`, or 404.
-- [ ] 1.5.3 `store_put`: guards as above plus `same_origin`. `content_len > STORE_ITEM_MAX` gives 413 before
+- [x] 1.5.3 `store_put`: guards as above plus `same_origin`. `content_len > STORE_ITEM_MAX` gives 413 before
       reading; `content_len` greater than free space gives 507. Receive into a heap buffer of `STORE_CHUNK` bytes,
       write to the temporary path, `fclose`, then `rename` over the item. Any receive or write error removes the
       temporary file and replies 500 (507 on `ENOSPC`). Reply 204.
-- [ ] 1.5.4 `store_delete`: guards as PUT; 204, or 404 when absent.
-- [ ] 1.5.5 `store_erase_post` and `send_store_section()`: the Bridge page shows "Label storage" with the state
+- [x] 1.5.4 `store_delete`: guards as PUT; 204, or 404 when absent.
+- [x] 1.5.5 `store_erase_post` and `send_store_section()`: the Bridge page shows "Label storage" with the state
       ("ready, N KB free of M KB", "not present: flash the bridge once over USB", "damaged") and an "Erase label
       storage" button whose text warns that every saved design is lost.
-- [ ] 1.5.6 Register the four routes. `python3 tools/check_page_js.py`. Build with no warnings.
-- [ ] 1.5.7 Commit: "Label store: HTTP API under /api/store, and an erase control on the Bridge page".
+- [x] 1.5.6 Register the four routes. `python3 tools/check_page_js.py`. Build with no warnings.
+- [x] 1.5.7 Commit: "Label store: HTTP API under /api/store, and an erase control on the Bridge page".
 
 ### Task 1.6: USB flash, documents and the bench check
 
 **Files:** Modify `README.md` (new section "Label storage: one flash over USB" near the OTA section; say what is
 kept, the command, and never to use `erase-flash`).
 
-- [ ] 1.6.1 Write the README section.
-- [ ] 1.6.2 Bench, bridge still on the old table, firmware from this branch by OTA: Bridge page shows "not
+- [x] 1.6.1 Write the README section.
+- [x] 1.6.2 Bench, bridge still on the old table, firmware from this branch by OTA: Bridge page shows "not
       present"; `curl -i http://zebserial.local/api/store/designs` is 503; a `/pstprnt` job prints. (Review focus 4.)
 - [ ] 1.6.3 Bench: note the hostname and Wi-Fi network, `idf.py -p <port> flash`, confirm the bridge rejoins the
       same network with the same hostname and settings, and the Bridge page shows the store ready and empty.
+      Waits for: the bridge on this Mac's USB for its one-off flash (it is not connected here).
 - [ ] 1.6.4 Bench, with `B=http://zebserial.local`:
       - `curl -i -X PUT --data-binary @README.md $B/api/store/test/a` gives 204, and
         `curl -s $B/api/store/test/a | cmp - README.md` is silent.
@@ -236,7 +237,8 @@ kept, the command, and never to use `erase-flash`).
       - Fill the store with 200 KB items until a PUT gives 507; the item written before it still reads back.
       - Take an OTA update of the same build; `test/a` is still there.
       - `curl -X DELETE` each test item; the listing is empty.
-- [ ] 1.6.5 Commit: "README: the one-off USB flash for label storage". Push the branch. Stage 1 is releasable.
+      Waits for: the USB flash of 1.6.3, because every check needs the store ready.
+- [x] 1.6.5 Commit: "README: the one-off USB flash for label storage". Push the branch. Stage 1 is releasable.
 
 ---
 
@@ -262,7 +264,7 @@ const char *label_last_match(const label_last_t *t, int len_dmm);            /* 
 void label_last_record(label_last_t *t, int len_dmm, const char *slug);
 ```
 
-- [ ] 2.1.1 Write `test_label_last()`:
+- [x] 2.1.1 Write `test_label_last()`:
 
 ```c
 CHECK(label_len_dmm(237, 12) == 201);      /* 237 x 25.4 / 300 = 20.07 mm */
@@ -294,8 +296,8 @@ CHECK(label_last_match(&f, 150) != NULL);
 CHECK(label_last_match(&t, 0) == NULL);                /* no reading never matches */
 ```
 
-- [ ] 2.1.2 Run: fails to compile. 2.1.3 Implement. 2.1.4 Run: "N checks, 0 failures".
-- [ ] 2.1.5 Commit: "Label pages: last page per label length, with host tests".
+- [x] 2.1.2 Run: fails to compile. 2.1.3 Implement. 2.1.4 Run: "N checks, 0 failures".
+- [x] 2.1.5 Commit: "Label pages: last page per label length, with host tests".
 
 ### Task 2.2: The link task reads the configuration itself
 
@@ -305,21 +307,21 @@ CHECK(label_last_match(&t, 0) == NULL);                /* no reading never match
 
 **Produces:** `void printer_link_request_config(void);` and `#define CFG_SETTLE_MS 5000`.
 
-- [ ] 2.2.1 Add a `s_cfg_wanted` flag and a "read not before" time. Set them after detection succeeds, on a
+- [x] 2.2.1 Add a `s_cfg_wanted` flag and a "read not before" time. Set them after detection succeeds, on a
       head-open to head-closed change between two `~HS` replies (not before now + `CFG_SETTLE_MS`), and in
       `printer_link_request_config()`. `link_task()` calls `printer_link_refresh_config()` when the flag is set, the
       time has come and no output is queued, then clears the flag whatever the result.
-- [ ] 2.2.2 Build with no warnings.
-- [ ] 2.2.3 Bench: restart the bridge with no browser open, wait for detection, then
+- [x] 2.2.2 Build with no warnings.
+- [x] 2.2.3 Bench: restart the bridge with no browser open, wait for detection, then
       `curl -s $B/api/printer_config` shows `age_ms` well above 0 (the reading predates the request). Open and
       close the head; within 10 s `age_ms` is small again without `refresh=1`.
-- [ ] 2.2.4 Commit: "Printer link: read the configuration after detection, after the head closes and on request".
+- [x] 2.2.4 Commit: "Printer link: read the configuration after detection, after the head closes and on request".
 
 ### Task 2.3: Page table and page serving
 
 **Files:** Create `firmware/main/label_pages.h`, `firmware/main/label_pages.c`, `firmware/main/pages/` with
-placeholder `designer.html`, the real `kit.js` skeleton, and `fabric.min.js` (Fabric.js 5.3.0, line 628 of the
-owner's `label-printer_3.html`, with its MIT licence header added as a comment). Modify
+placeholder `designer.html` and the real `kit.js` skeleton (Fabric.js was dropped in 3.1.0, so there is no
+`fabric.min.js`). Modify
 `firmware/main/CMakeLists.txt`, `firmware/main/web.c`, `tools/check_page_js.py`, `AGENTS.md`,
 `.github/workflows/ci.yml` if it names the page path.
 
@@ -336,17 +338,17 @@ bool label_last_get(label_last_t *out);                /* NVS blob "lbl_last"; f
 void label_last_put(const label_last_t *t);
 ```
 
-- [ ] 2.3.1 CMake: for each file in `pages/`, a custom command runs `python3 -c` with `gzip.compress(data, 9,
+- [x] 2.3.1 CMake: for each file in `pages/`, a custom command runs `python3 -c` with `gzip.compress(data, 9,
       mtime=0)` into the build directory as `<name>.gz`, and `EMBED_FILES` embeds the gzipped files. A changed page
       must rebuild its `.gz` (declare the dependency).
-- [ ] 2.3.2 `labels_get` on `/labels/*`: `on_ap`, `host_allowed`, then look the name up in
+- [x] 2.3.2 `labels_get` on `/labels/*`: `on_ap`, `host_allowed`, then look the name up in
       `s_label_files[] = {name, start, end, content type, is_html}`. HTML names carry no extension (`designer`,
       `cable`). Send headers as the delta says, in chunks.
-- [ ] 2.3.3 `check_page_js.py`: check the inline scripts of every `firmware/main/pages/*.html` and the whole of
-      `kit.js`; drop `tools/cable-labels.html` from the default (it goes in 2.6); never check `fabric.min.js`.
-- [ ] 2.3.4 Build; the size report shows the image well inside 0x1A0000. OTA to the bench;
+- [x] 2.3.3 `check_page_js.py`: check the inline scripts of every `firmware/main/pages/*.html` and the whole of
+      `kit.js`; drop `tools/cable-labels.html` from the default (it goes in 2.6).
+- [x] 2.3.4 Build; the size report shows the image well inside 0x1A0000. OTA to the bench;
       `curl -sI $B/labels/kit.js` shows gzip and the long max-age; `curl -sI $B/labels/nothing` is 404.
-- [ ] 2.3.5 Commit: "Label pages: page table, and gzipped page files served under /labels/".
+- [x] 2.3.5 Commit: "Label pages: page table, and gzipped page files served under /labels/".
 
 ### Task 2.4: `/api/labels`, the root redirect and `/status`
 
@@ -369,24 +371,24 @@ table", "Status page contents".
 
 `printer` is `null` with no reading. `home` is the slug `/` would choose now.
 
-- [ ] 2.4.1 Add one helper, `static const label_page_t *home_page(int *len_dmm)`, used by `root_get`,
+- [x] 2.4.1 Add one helper, `static const label_page_t *home_page(int *len_dmm)`, used by `root_get`,
       `labels_api_get` and `labels_api_post`, so the three cannot disagree.
-- [ ] 2.4.2 `root_get`: on the access point unchanged; else Host guard, then 302 with `no-store` to
+- [x] 2.4.2 `root_get`: on the access point unchanged; else Host guard, then 302 with `no-store` to
       `/labels/<home>`. No call that can block.
-- [ ] 2.4.3 Move the Status page to `status_get_page` on `/status`. Re-point everything that meant "the Status
+- [x] 2.4.3 Move the Status page to `status_get_page` on `/status`. Re-point everything that meant "the Status
       page" by `/`: `fail(..., "/")` back links off the access point, `redirect_to(req, "/")` after `/forget`, and
       the navigation in `send_page_start()`, which gains a first link "Labels" to `/`. The setup page's own links
       stay.
-- [ ] 2.4.4 `labels_api_post`: `same_origin`, read the form with `read_form()`, `used=` must name a page (else
+- [x] 2.4.4 `labels_api_post`: `same_origin`, read the form with `read_form()`, `used=` must name a page (else
       400), record against the cached length when there is one, reply 200 with no body.
-- [ ] 2.4.5 Register `/status`, `/api/labels` GET and POST. The table now has 30 handlers. Build with no warnings.
-- [ ] 2.4.6 Bench (review focus 3), each with `curl -s -o /dev/null -w '%{http_code} %{redirect_url} %{time_total}\n' $B/`:
+- [x] 2.4.5 Register `/status`, `/api/labels` GET and POST. The table now has 30 handlers. Build with no warnings.
+- [x] 2.4.6 Bench (review focus 3), each with `curl -s -o /dev/null -w '%{http_code} %{redirect_url} %{time_total}\n' $B/`:
       - printer switched off since a restart: 302 to `/labels/designer` in under 0.5 s;
       - printer on, nothing recorded: `/labels/designer`;
       - after `curl -X POST -d used=cable $B/api/labels`: `/labels/cable`;
       - `curl -i -X POST -d used=nothing $B/api/labels` is 400;
       - on the setup access point `/` still serves the setup page.
-- [ ] 2.4.7 Commit: "Root address opens the label page for the loaded roll; Status moves to /status".
+- [x] 2.4.7 Commit: "Root address opens the label page for the loaded roll; Status moves to /status".
 
 ### Task 2.5: The kit
 
@@ -419,7 +421,7 @@ A stock preset is `{ id, name, wMm, lMm, pitchMm, offsetMm, settings }`; `settin
 `{ darkness, speed, method, tracking }` with `null` for unset, `method` `"D"` or `"T"`, `tracking` `"Y"`, `"M"` or
 `"N"`.
 
-- [ ] 2.5.1 Write `tools/test_kit.mjs` (`node:test`, `node:assert/strict`), expected strings from the ZPL manual's
+- [x] 2.5.1 Write `tools/test_kit.mjs` (`node:test`, `node:assert/strict`), expected strings from the ZPL manual's
       command forms:
 
 ```js
@@ -439,11 +441,11 @@ eq(matchStock([], 20), null);
 eq(matchStock([{ id: 'a', lMm: 20 }], null), null);
 ```
 
-- [ ] 2.5.2 `node --test tools/test_kit.mjs`: fails. 2.5.3 Implement the kit. 2.5.4 Passes, and
+- [x] 2.5.2 `node --test tools/test_kit.mjs`: fails. 2.5.3 Implement the kit. 2.5.4 Passes, and
       `python3 tools/check_page_js.py` passes.
-- [ ] 2.5.5 Requests: page load, `focus`, before `Kit.print`, and the "check again" control only. One re-ask after
+- [x] 2.5.5 Requests: page load, `focus`, before `Kit.print`, and the "check again" control only. One re-ask after
       `KIT_RECHECK_MS` (3000) when `refreshing` is true. Grep the file: no `setInterval`.
-- [ ] 2.5.6 Commit: "Label pages: the shared kit (navigation, printer facts, store, stock presets, printing)".
+- [x] 2.5.6 Commit: "Label pages: the shared kit (navigation, printer facts, store, stock presets, printing)".
 
 ### Task 2.6: Cable flags moves to the bridge
 
@@ -454,31 +456,37 @@ eq(matchStock([{ id: 'a', lMm: 20 }], null), null);
 **Satisfies:** every cable-label-page delta. The layout, fitting, fonts, fold marks, bitmap and ZPL requirements
 that the delta does not touch must behave as before.
 
-- [ ] 2.6.1 Remove the address field, the connection test, the "open bridge" link, `addr()` and the Local Network
+- [x] 2.6.1 Remove the address field, the connection test, the "open bridge" link, `addr()` and the Local Network
       text. Include `kit.js?v=` and call `Kit.init({ slug: 'cable' })`.
-- [ ] 2.6.2 `mm2d()` uses `Kit.dpmm()`, falling back to 300 / 25.4 with a notice. Re-render on `Kit.onChange`.
-- [ ] 2.6.3 Settings and rows: `Kit.store` items `page-cable/settings` and `page-cable/rows`, saved on change
+- [x] 2.6.2 `mm2d()` uses `Kit.dpmm()`, falling back to 300 / 25.4 with a notice. Re-render on `Kit.onChange`.
+- [x] 2.6.3 Settings and rows: `Kit.store` items `page-cable/settings` and `page-cable/rows`, saved on change
       (debounced 500 ms). No `localStorage`. With the store not ready, nothing is saved.
-- [ ] 2.6.4 Print through `Kit.print(zpl, { settings: Kit.loadedStock()?.settings })`, with the three messages of
+- [x] 2.6.4 Print through `Kit.print(zpl, { settings: Kit.loadedStock()?.settings })`, with the three messages of
       the delta.
-- [ ] 2.6.5 Documents: README's cable page paragraph (it is now on the bridge's Labels menu), `AGENTS.md`
+- [x] 2.6.5 Documents: README's cable page paragraph (it is now on the bridge's Labels menu), `AGENTS.md`
       repository map and checks table, `openspec/config.yaml` layout and quality gate lines.
-- [ ] 2.6.6 `python3 tools/check_page_js.py`; build with no warnings.
-- [ ] 2.6.7 Commit: "Cable page: served by the bridge, with settings kept in the label store".
+- [x] 2.6.6 `python3 tools/check_page_js.py`; build with no warnings.
+- [x] 2.6.7 Commit: "Cable page: served by the bridge, with settings kept in the label store".
 
 ### Task 2.7: Stage 2 on the bench
 
 - [ ] 2.7.1 Before flashing, print one batch of two rows from the stand-alone page at commit `b86efda` and keep
       the labels as the reference.
+      Waits for: the USB flash. Stage 2 was run on the old table only (pages, `/` and one printed label through the kit); the steps that need the store follow it.
 - [ ] 2.7.2 OTA this build. Open `http://zebserial.local/`: the Designer placeholder. Labels menu, Cable flags,
       enter the same two rows, print. The labels match the reference in size and placement (hold them together
       against a light).
+      Waits for: the USB flash, so that the rows are kept in the store. Printing alone was checked on the old table.
 - [ ] 2.7.3 Reload `/`: Cable flags. Open it from a second device: the same rows and settings.
+      Waits for: the USB flash (needs the store to keep rows and settings).
 - [ ] 2.7.4 Change the roll to a different length, close the head, wait 10 s, focus the cable page: the stock
       changed notice, rows kept. `/` now opens the Designer placeholder.
+      Waits for: the USB flash and a roll change by hand at the printer.
 - [ ] 2.7.5 Leave the cable page open for 10 minutes with the remote log tailing
       (`~/Library/Logs/iot-log-receiver/iot_log.log`) and the browser's network panel open: no requests.
+      Waits for: the USB flash, so that the page is run with the store ready.
 - [ ] 2.7.6 Report results as observed. Push. Stage 2 is releasable.
+      Waits for: the steps above.
 
 ---
 
@@ -494,51 +502,51 @@ session does not have it.
 
 **Satisfies:** label-designer-page "Designer page", "Starter design".
 
-- [ ] 3.1.0 Assess replacing Fabric.js. It is used only for invisible proxy rectangles that are selected, dragged
+- [x] 3.1.0 Assess replacing Fabric.js. It is used only for invisible proxy rectangles that are selected, dragged
       and resized; it is 313 KB of the page's 475 KB. List every Fabric call the `Editor` makes and what each gives
       the user (selection, multi-select, handles, rotation, snapping, keyboard). Report the list and an estimate to
-      the lead before changing anything. The lead rules: replace it with the page's own pointer handling (then
-      `fabric.min.js` leaves `pages/`, `s_label_files[]` and the specs), or keep it as the separately cached file.
-- [ ] 3.1.1 Ruling after 3.1.0: Fabric.js is replaced. Copy the page in without line 628 (Fabric.js); load
+      the lead before changing anything. The lead ruled: replace it with the page's own pointer
+      handling, so `fabric.min.js` never entered `pages/`, `s_label_files[]` or the specs.
+- [x] 3.1.1 Ruling after 3.1.0: Fabric.js is replaced. Copy the page in without line 628 (Fabric.js); load
       `kit.js?v=`; the `Editor` selects, drags and resizes with its own Pointer Events code. No `fabric.min.js`.
-- [ ] 3.1.2 Delete `LOGO_SRC`, `defaultDesign()`'s price tag, the `s-pricetag` seed and `upgradeDefault()`. Add
+- [x] 3.1.2 Delete `LOGO_SRC`, `defaultDesign()`'s price tag, the `s-pricetag` seed and `upgradeDefault()`. Add
       `starterDesign()` with `STARTER_W_MM = 50`, `STARTER_L_MM = 25`.
       Check: `grep -c 'JazzJuno\|NotSticky\|pricetag\|Label LIVE\|iVBORw0KGgo' firmware/main/pages/designer.html`
       prints 0.
-- [ ] 3.1.3 `python3 tools/check_page_js.py`; build; the image fits 0x1A0000.
-- [ ] 3.1.4 Commit: "Designer: the general label designer, with a neutral starter design".
+- [x] 3.1.3 `python3 tools/check_page_js.py`; build; the image fits 0x1A0000.
+- [x] 3.1.4 Commit: "Designer: the general label designer, with a neutral starter design".
 
 ### Task 3.2: Printer facts and state from the kit
 
 **Satisfies:** label-designer-page "Design resolution", "Check before printing"; label-pages "When the kit asks the
 bridge".
 
-- [ ] 3.2.1 Remove the `Printer` object, the address, status port, test connection, manual "stock loaded" and
+- [x] 3.2.1 Remove the `Printer` object, the address, status port, test connection, manual "stock loaded" and
       "printer resolution" controls, `refreshLive()`'s `setInterval`, and `detectStock()` (the kit's
       `Kit.loadedStock()` replaces it). `checkFit()` reads `Kit.state`.
-- [ ] 3.2.2 Printer resolution: 8 dots/mm is 203 dpi, 12 is 300 dpi, anything else is "not supported" and blocks
+- [x] 3.2.2 Printer resolution: 8 dots/mm is 203 dpi, 12 is 300 dpi, anything else is "not supported" and blocks
       printing.
-- [ ] 3.2.3 `grep -c 'setInterval\|localStorage\|8080\|no-cors' designer.html` prints 0 by the end of 3.3.
-- [ ] 3.2.4 Commit: "Designer: printer facts, state and printing through the kit".
+- [x] 3.2.3 `grep -c 'setInterval\|localStorage\|8080\|no-cors' designer.html` prints 0 by the end of 3.3.
+- [x] 3.2.4 Commit: "Designer: printer facts, state and printing through the kit".
 
 ### Task 3.3: Designs, files and dots
 
 **Satisfies:** label-designer-page "Designs on the bridge", "Design opened first", "Dots are the design's unit",
 "Design files".
 
-- [ ] 3.3.1 `Designs` over `Kit.store`: items `designs/<id>` and `designs/index`
+- [x] 3.3.1 `Designs` over `Kit.store`: items `designs/<id>` and `designs/index`
       (`[{ id, name, dpi, W, H, lastUsed }]`). Rebuild the index when its ids differ from the listing. No cap of 12.
       Opening the Designer reads the index and one design body, no more.
-- [ ] 3.3.1a Saving is deliberate: a design is written to the bridge on Save, on leaving the editor view and before a
+- [x] 3.3.1a Saving is deliberate: a design is written to the bridge on Save, on leaving the editor view and before a
       print, never on each edit. Between saves the page shows an "unsaved" mark and keeps the work in memory. A
       refused or failed save (bridge busy, store full) keeps the work, says why in one sentence and offers to try
       again; `beforeunload` warns while there is unsaved work.
 - [ ] 3.3.1b An imported image is scaled down to the size it prints at (its box in dots, times the 8 samples per
       dot the renderer uses) before it is stored, so a design never carries more pixels than the printer can use.
-- [ ] 3.3.2 `normaliseDesign()`: a design with no `stock.W`/`stock.H` gets them from the nominal rule
+- [x] 3.3.2 `normaliseDesign()`: a design with no `stock.W`/`stock.H` gets them from the nominal rule
       (`wMm * (dpi === 300 ? 12 : 8)`), and they are kept from then on. `labelDots()` returns the stored dots.
       New designs and presets size with `Kit.dpmm()`.
-- [ ] 3.3.3 `openFirst()`: most recently used design whose `H` is within 2 mm of the loaded length at its own
+- [x] 3.3.3 `openFirst()`: most recently used design whose `H` is within 2 mm of the loaded length at its own
       resolution, else the starter.
 - [ ] 3.3.4 Bench (review focus 5), with the owner's price tag file:
       - open it: label 192 x 216 dots (24 x 27 mm at 8 dots/mm), listed as 203 dpi;
@@ -546,38 +554,44 @@ bridge".
       - open a JSON file with no `elements`: "Not a label design file", and the design list is unchanged;
       - open a truncated copy of a design file: refused, list unchanged;
       - download a design, delete it, open the file: identical on screen.
-- [ ] 3.3.5 Commit: "Designer: designs kept on the bridge, design files, and dot sizes fixed on import".
+      Waits for: the USB flash (designs and the index live in the store) and the owner's price tag file.
+- [x] 3.3.5 Commit: "Designer: designs kept on the bridge, design files, and dot sizes fixed on import".
 
 ### Task 3.4: Stock presets and print settings
 
 **Satisfies:** label-designer-page "Managing stock presets"; label-pages "Stock presets", "Print settings sent with
 the job".
 
-- [ ] 3.4.1 The preset editor edits `Kit.stocks`, with the four print settings (each with a "printer's setting"
+- [x] 3.4.1 The preset editor edits `Kit.stocks`, with the four print settings (each with a "printer's setting"
       choice) held to the web-ui "Printer setting ranges".
-- [ ] 3.4.2 `presetFromPrinter()`: offered when `Kit.loadedStock()` is null and there is a reading.
-- [ ] 3.4.3 Per-design override of darkness and speed, saved in the design and in its file.
+- [x] 3.4.2 `presetFromPrinter()`: offered when `Kit.loadedStock()` is null and there is a reading.
+- [x] 3.4.3 Per-design override of darkness and speed, saved in the design and in its file.
 - [ ] 3.4.4 Bench: set darkness on a preset, print, and read DARKNESS on the Status page: it shows the preset's
       value. Print from the cable page on the same roll: same darkness. Switch the printer off and on: DARKNESS is
       back to the saved value (nothing was written with `^JUS`).
-- [ ] 3.4.5 Commit: "Stock presets carry print settings, sent at the head of each job".
+      Waits for: the USB flash (stock presets live in the store).
+- [x] 3.4.5 Commit: "Stock presets carry print settings, sent at the head of each job".
 
 ### Task 3.5: Specs, documents and archive
 
 - [ ] 3.5.1 Bench, the whole flow: fresh store, new roll, "create preset from printer", new design, print, reload
       `/` (Designer, that design), swap to the cable roll (`/` gives Cable flags), swap back (`/` gives the
       Designer with that design).
+      Waits for: the USB flash, then the store tested on the real bridge and the GX430t.
 - [ ] 3.5.2 Archive the change (`openspec archive serve-label-pages`). Then, in the merged specs:
       - web-ui Notes: rewrite the route table for 30 handlers, and every mention of `/` as the Status page.
       - cable-label-page: change every remaining `tools/cable-labels.html` Source to
         `firmware/main/pages/cable.html`, and rewrite the Purpose.
       - ota-updates and any Note that names 0x1E0000.
       - Add a Known deviations bullet, with file:line, for anything a delta requires that the code does not do.
-- [ ] 3.5.3 `openspec/config.yaml`: components (LittleFS, observed version), layout, constraints (30 of 32
-      handlers), reference artefacts (`firmware/main/pages/`, Fabric.js 5.3.0 and its licence), and the "as built"
+      Waits for: 3.5.1. Archiving declares the specs as built, which is not so until the store has run on hardware. At archive also move the Known deviations of `design.md` into the specs' Notes.
+- [x] 3.5.3 `openspec/config.yaml`: components (LittleFS, observed version), layout, constraints (30 of 32
+      handlers), reference artefacts (`firmware/main/pages/`, the node tests; no Fabric.js), and the "as built"
       date line.
-- [ ] 3.5.4 README: the label pages (Designer, Cable flags, how `/` chooses), stock presets and print settings,
+- [x] 3.5.4 README: the label pages (Designer, Cable flags, how `/` chooses), stock presets and print settings,
       design files as the way to keep copies.
 - [ ] 3.5.5 All gates: `npx -y @fission-ai/openspec@1.16.0 validate --all --strict`; `make -C firmware/test_host`;
       `idf.py build` with no warnings; `python3 tools/check_page_js.py`; `node --test tools/test_kit.mjs`.
+      Waits for: the lead, after the last change. The OpenSpec, page JavaScript and node test gates were run with each document commit; the host tests and the firmware build were not (the documents change no code).
 - [ ] 3.5.6 Commit: "Label pages: specs, README and project context as built". Push.
+      Waits for: 3.5.1 and 3.5.2. The documents were committed on their own, in "Label pages proposal: the deltas, design and task list follow the code as built" and "Label pages: README and project context as built"; push with the next push of the branch.
