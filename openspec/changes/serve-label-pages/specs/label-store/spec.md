@@ -76,8 +76,9 @@ The bridge SHALL serve the store under `/api/store/`:
 ### Requirement: Safe writes and limits
 A `PUT` SHALL be written in chunks to a temporary file and renamed over the item only when the whole body has
 arrived and been written, so a failed upload leaves the earlier item. A body longer than `STORE_ITEM_MAX` (256 KB)
-MUST get 413 without being read. A body that does not fit the free space MUST get 507. Temporary files SHALL NOT
-appear in listings and SHALL be removed at mount.
+MUST get 413 without being read. A body that does not fit the free space MUST get 507, and the bridge SHALL read
+the rest of that body so the client receives the reply. An upload SHALL be abandoned after `STORE_PUT_MAX_MS`
+(60000 ms). Temporary files SHALL NOT appear in listings and SHALL be removed at mount.
 
 **Source**: `firmware/main/web.c` `store_put()`; `firmware/main/store.c` `store_init()` (temporary file sweep), `STORE_ITEM_MAX`, `STORE_TMP_SUFFIX`
 
@@ -114,7 +115,8 @@ storage is not available, and nothing else on the bridge SHALL depend on the sto
 ### Requirement: Erase label storage
 `POST /store_erase` SHALL format the store, mount it and set the flag, then redirect to the Bridge page. It SHALL
 pass the cross-site POST guard. The Bridge page SHALL show the store's state and free space, and SHALL offer the
-erase button with a warning that every saved design is lost.
+erase button with a warning that every saved design is lost, except when the `storage` partition is absent, where
+there is nothing to erase.
 
 **Source**: `firmware/main/web.c` `store_erase_post()`, `send_store_section()`; `firmware/main/store.c` `store_erase()`
 
