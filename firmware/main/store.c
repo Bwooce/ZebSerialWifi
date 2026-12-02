@@ -11,6 +11,7 @@
 #include "esp_partition.h"
 #include "nvs.h"
 #include "settings.h"
+#include "store_boot.h"
 #include "store_name.h"
 
 static const char *TAG = "store";
@@ -98,20 +99,34 @@ static void log_ready(const char *what)
     ESP_LOGI(TAG, "%s at %s, %u of %u bytes used", what, STORE_MOUNT, (unsigned)used, (unsigned)total);
 }
 
+/* The flag as read from NVS: any stored value counts as present. */
+static store_flag_t read_flag(esp_err_t *err)
+{
+    bool flag = false;
+    *err = settings_read_flag(STORE_FLAG_KEY, &flag);
+    if (*err == ESP_OK) {
+        return flag ? STORE_FLAG_ON : STORE_FLAG_OFF;
+    }
+    return *err == ESP_ERR_NVS_NOT_FOUND ? STORE_FLAG_ABSENT : STORE_FLAG_UNREADABLE;
+}
+
 void store_init(void)
 {
-    if (!partition_present()) {
+    bool part = partition_present();
+    /* mount first; the flag matters only to what follows (store_boot_action) */
+    esp_err_t merr = part ? mount_store() : ESP_ERR_NOT_FOUND;
+    esp_err_t ferr = ESP_OK;
+    store_flag_t flag = part ? read_flag(&ferr) : STORE_FLAG_ABSENT;
+    switch (store_boot_action(part, merr == ESP_OK, flag)) {
+    case STORE_BOOT_ABSENT:
         s_state = STORE_ABSENT;
         ESP_LOGW(TAG, "no %s partition, label storage is off", STORE_PARTITION);
         return;
-    }
-    /* A store that mounts is never formatted, whatever the flag says (NVS may have been erased). */
-    esp_err_t merr = mount_store();
-    if (merr == ESP_OK) {
+    case STORE_BOOT_USE:
+    case STORE_BOOT_USE_SET_FLAG: {
         s_state = STORE_READY;
         int removed = sweep_tmp();
-        bool flag = false;
-        if (settings_read_flag(STORE_FLAG_KEY, &flag) != ESP_OK || !flag) {
+        if (flag != STORE_FLAG_ON) {
             esp_err_t err = settings_set_flag(STORE_FLAG_KEY, true);
             if (err != ESP_OK) {
                 ESP_LOGW(TAG, "could not save the format flag: %s", esp_err_to_name(err));
@@ -121,18 +136,17 @@ void store_init(void)
         log_ready("mounted");
         return;
     }
-    bool flag = false;
-    esp_err_t ferr = settings_read_flag(STORE_FLAG_KEY, &flag);
-    if (ferr == ESP_OK && flag) {
+    case STORE_BOOT_LEAVE_FAILED:
         s_state = STORE_FAILED;
-        ESP_LOGW(TAG, "mount failed: %s; label storage is off until it is erased", esp_err_to_name(merr));
+        if (flag == STORE_FLAG_UNREADABLE) {
+            ESP_LOGW(TAG, "mount failed: %s and the format flag could not be read: %s; nothing formatted",
+                     esp_err_to_name(merr), esp_err_to_name(ferr));
+        } else {
+            ESP_LOGW(TAG, "mount failed: %s; label storage is off until it is erased", esp_err_to_name(merr));
+        }
         return;
-    }
-    if (ferr != ESP_OK && ferr != ESP_ERR_NVS_NOT_FOUND) {
-        s_state = STORE_FAILED;
-        ESP_LOGW(TAG, "mount failed: %s and the format flag could not be read: %s; nothing formatted",
-                 esp_err_to_name(merr), esp_err_to_name(ferr));
-        return;
+    case STORE_BOOT_FORMAT:
+        break;
     }
     ESP_LOGI(TAG, "first use, formatting %s", STORE_PARTITION);
     if (format_mount_flag() != ESP_OK) {

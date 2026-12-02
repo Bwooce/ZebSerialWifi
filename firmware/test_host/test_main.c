@@ -21,6 +21,7 @@
 #include "temp_alarm.h"
 #include "store_name.h"
 #include "label_last.h"
+#include "store_boot.h"
 #include <stdlib.h>
 
 static int s_failures;
@@ -1167,6 +1168,28 @@ static void test_label_last(void)
     CHECK(label_last_match(&t, 0) == NULL);                /* no reading never matches */
 }
 
+/* One check per scenario of "First format and mount failures" in the label-store spec, and the flag stored as 0. */
+static void test_store_boot(void)
+{
+    /* First boot after the USB flash: the partition holds old bytes (no mount) and the flag is absent */
+    CHECK(store_boot_action(true, false, STORE_FLAG_ABSENT) == STORE_BOOT_FORMAT);
+    /* Settings erased, designs kept: the store mounts, the flag is absent, so it is set again and nothing formatted */
+    CHECK(store_boot_action(true, true, STORE_FLAG_ABSENT) == STORE_BOOT_USE_SET_FLAG);
+    /* Flag cannot be read and the mount fails: left alone */
+    CHECK(store_boot_action(true, false, STORE_FLAG_UNREADABLE) == STORE_BOOT_LEAVE_FAILED);
+    /* Damaged store: the flag is set and the mount fails */
+    CHECK(store_boot_action(true, false, STORE_FLAG_ON) == STORE_BOOT_LEAVE_FAILED);
+    /* Old partition table: no storage partition, whatever the flag */
+    CHECK(store_boot_action(false, false, STORE_FLAG_ABSENT) == STORE_BOOT_ABSENT);
+    CHECK(store_boot_action(false, false, STORE_FLAG_ON) == STORE_BOOT_ABSENT);
+    /* A flag stored as 0 is present, not absent: a failed mount formats nothing */
+    CHECK(store_boot_action(true, false, STORE_FLAG_OFF) == STORE_BOOT_LEAVE_FAILED);
+    /* A store that mounts is used; the flag is written only when it does not already read as set */
+    CHECK(store_boot_action(true, true, STORE_FLAG_ON) == STORE_BOOT_USE);
+    CHECK(store_boot_action(true, true, STORE_FLAG_OFF) == STORE_BOOT_USE_SET_FLAG);
+    CHECK(store_boot_action(true, true, STORE_FLAG_UNREADABLE) == STORE_BOOT_USE_SET_FLAG);
+}
+
 int main(void)
 {
     test_units();
@@ -1210,6 +1233,7 @@ int main(void)
     test_origin_matches_host();
     test_store_names();
     test_label_last();
+    test_store_boot();
     printf("%d checks, %d failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }

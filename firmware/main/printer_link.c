@@ -107,11 +107,15 @@ static int64_t s_cfg_after_us;
 static volatile bool s_cfg_after_command;
 /* the last ~HS reply showed the head open; forgotten when detection starts, so an old state cannot trigger */
 static bool s_head_was_up;
-/* Link task only: ask for a configuration read not before delay_ms from now. */
+/* Link task only: ask for a configuration read not before delay_ms from now, or later when one is already pending. */
 static void cfg_ask(const char *why, uint32_t delay_ms)
 {
     s_cfg_why = why;
-    s_cfg_after_us = esp_timer_get_time() + (int64_t)delay_ms * 1000;
+    int64_t after = esp_timer_get_time() + (int64_t)delay_ms * 1000;
+    /* a pending read keeps the later time, so a settle time already asked for is never cut short */
+    if (!s_cfg_wanted || after > s_cfg_after_us) {
+        s_cfg_after_us = after;
+    }
     s_cfg_wanted = true;
 }
 /* link wait for an automatic read: a print job keeps the link, and the read then waits until it is free */
@@ -778,6 +782,7 @@ static void link_task(void *arg)
     int64_t last_poll_us = 0;
     int64_t skip_until_us = 0;  /* output held by XOFF: no probe until then, on either path */
     bool stack_logged = false;
+    bool read_stack_logged = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(200));
         int64_t now = esp_timer_get_time();
@@ -802,6 +807,11 @@ static void link_task(void *arg)
             } else {
                 ESP_LOGI(TAG, "configuration read %s: %s", why, err == ESP_OK ? "done" : esp_err_to_name(err));
                 s_cfg_why = "on request";  /* a request that came during the read has no other reason */
+                if (!read_stack_logged) {   /* the ^HH read and its parse run on this task */
+                    read_stack_logged = true;
+                    ESP_LOGI(TAG, "stack: %u bytes never used after the first configuration read",
+                             (unsigned)uxTaskGetStackHighWaterMark(NULL));
+                }
             }
             now = esp_timer_get_time();
         }

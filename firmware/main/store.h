@@ -12,7 +12,8 @@
 
 typedef enum { STORE_ABSENT, STORE_FAILED, STORE_READY } store_state_t;
 
-/* Mounts the store, formatting it only when the flag is unset. Never fails the boot; logs the outcome. */
+/* Mounts the store, formatting it only when the mount fails and the flag is known to be absent (store_boot_action()).
+ * Never fails the boot; logs the outcome. */
 void store_init(void);
 
 store_state_t store_state(void);

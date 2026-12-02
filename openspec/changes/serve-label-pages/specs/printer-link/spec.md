@@ -41,3 +41,14 @@ again after silence, when it reports the head closed after open, and when the br
 - **GIVEN** the printer was detected with its head open and the read after detection failed
 - **WHEN** the head is closed and the printer answers `~HS`
 - **THEN** the configuration SHALL be read
+
+### Requirement: A settle time is kept
+An event that asks for a read while one is already asked for MUST NOT bring it forward: the read SHALL wait for the
+later of the two times.
+
+**Source**: `firmware/main/printer_link.c` `cfg_ask()`, `CFG_SETTLE_MS`
+
+#### Scenario: Setup finished during a settle time
+- **GIVEN** the printer answered again and a read is asked for 5000 ms later
+- **WHEN** a postponed setup completes in the same poll and asks for a read at once
+- **THEN** the read SHALL still wait until the 5000 ms have passed

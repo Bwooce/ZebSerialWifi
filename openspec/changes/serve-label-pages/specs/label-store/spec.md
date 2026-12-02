@@ -16,7 +16,7 @@ fails and the NVS flag `STORE_FLAG_KEY` is known to be absent, and SHALL set the
 flag set, or when the flag cannot be read, a failed mount MUST leave the partition untouched and the store
 unavailable. A missing partition or a failed mount SHALL be logged and MUST NOT restart the bridge.
 
-**Source**: `firmware/main/store.c` `store_init()`, `store_state()`, `STORE_FLAG_KEY`
+**Source**: `firmware/main/store_boot.c` `store_boot_action()`; `firmware/main/store.c` `store_init()`, `read_flag()`, `store_state()`, `STORE_FLAG_KEY`
 
 #### Scenario: First boot after the USB flash
 - **GIVEN** the partition holds old app image bytes and the flag is absent
@@ -34,6 +34,11 @@ unavailable. A missing partition or a failed mount SHALL be logged and MUST NOT 
 
 #### Scenario: Damaged store
 - **GIVEN** the flag is set
+- **WHEN** the mount fails
+- **THEN** `store_state()` SHALL be `STORE_FAILED` and nothing SHALL be formatted
+
+#### Scenario: Flag stored as zero
+- **GIVEN** the flag is present with the value 0
 - **WHEN** the mount fails
 - **THEN** `store_state()` SHALL be `STORE_FAILED` and nothing SHALL be formatted
 
@@ -103,6 +108,22 @@ the earlier item.
 #### Scenario: Stalled upload
 - **WHEN** a client sends a few bytes at a time and is not finished after 60 s
 - **THEN** the bridge SHALL reply 408, remove the temporary file and serve other clients again
+
+### Requirement: Refused uploads
+Every refused `PUT` (a bad name, the guards, the store not ready, no room, a write that failed) SHALL get its reply
+with `Connection: close`. The bridge SHALL then read and drop the rest of the body, so the client receives the reply,
+and close the connection. That reading MUST stop `STORE_PUT_MAX_MS` after the request started, and a body over
+`STORE_ITEM_MAX` is not read. A `PUT` with no `Content-Length` header MUST get 411, with the connection closed.
+
+**Source**: `firmware/main/web.c` `store_put()`, `store_put_refuse()`, `store_put_drain()`, `STORE_PUT_MAX_MS`
+
+#### Scenario: Slow client refused
+- **WHEN** a client sends a slow `PUT` to a name the store refuses
+- **THEN** the bridge SHALL reply 400 at once and close the connection no later than 60 s after the request started
+
+#### Scenario: Upload with no length
+- **WHEN** a client sends `PUT /api/store/designs/d1` with a chunked body and no `Content-Length`
+- **THEN** the bridge SHALL reply 411, close the connection and leave `designs/d1` as it was
 
 ### Requirement: Store guards
 Store routes SHALL pass the Host header guard. `PUT` and `DELETE` SHALL also pass the cross-site POST guard (see

@@ -122,10 +122,15 @@ label page recorded for the cached label length, or to the general page when the
 entry. It SHALL use the cached reading whatever its age and MUST NOT wait for the printer. Over the setup access
 point `GET /` SHALL serve the setup page as before.
 
-**Source**: `firmware/main/web.c` `root_get()`, `home_page_for()`; `firmware/main/label_last.c` `label_last_match()`; `firmware/main/label_pages.c` `label_page_general()`
+**Source**: `firmware/main/web.c` `root_get()`, `home_page_for()`; `firmware/main/printer_link.c` `printer_link_send_zpl()`; `firmware/main/label_last.c` `label_last_match()`; `firmware/main/label_pages.c` `label_page_general()`
 
 #### Scenario: Unseen stock
 - **WHEN** the printer reports a length with no entry within 2 mm
+- **THEN** the bridge SHALL redirect to `/labels/designer`
+
+#### Scenario: Just after a printer command
+- **GIVEN** the Printer page has sent a command, which discards the cached reading (`printer_link_send_zpl()`)
+- **WHEN** a client requests `GET /` before the next configuration read
 - **THEN** the bridge SHALL redirect to `/labels/designer`
 
 #### Scenario: Printer switched off since boot

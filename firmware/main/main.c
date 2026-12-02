@@ -165,6 +165,9 @@ void app_main(void)
     ESP_ERROR_CHECK(settings_init());
     remote_log_init();  /* first, so the boot log reaches the remote log too */
     store_init();       /* after the remote log, so its lines reach it; never fails the boot */
+    /* the first format runs on this task's stack (CONFIG_ESP_MAIN_TASK_STACK_SIZE): read the margin on that boot */
+    ESP_LOGI(TAG, "main stack: %u bytes never used after the label store started",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     const esp_app_desc_t *app = esp_app_get_description();
     ESP_LOGI(TAG, "ZebSerialWifi %s built %s %s, IDF %s", app->version, app->date, app->time, app->idf_ver);
     board_init();
