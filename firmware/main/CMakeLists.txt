@@ -6,4 +6,5 @@ idf_component_register(
     EMBED_FILES "icons/favicon.ico" "icons/apple-touch-icon.png"
     PRIV_REQUIRES esp_driver_gpio esp_driver_uart esp_driver_tsens nvs_flash esp_wifi esp_netif esp_event
                   esp_http_server esp_timer esp_app_format lwip esp_ringbuf app_update bootloader_support
+                  littlefs
 )

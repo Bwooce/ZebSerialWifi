@@ -1,6 +1,8 @@
 dependencies:
   idf: ">=6.1"
   espressif/mdns: "^1.8"
+  # label store (store.c): wear-levelled flash file system on the storage partition
+  joltwallet/littlefs: "^1.23"
   # iot_log remote logging (remote_log.c); pinned to a commit of the ESP-IDF port
   bwooce/esp_iot_log:
     git: https://github.com/Bwooce/esp-iot-log.git
