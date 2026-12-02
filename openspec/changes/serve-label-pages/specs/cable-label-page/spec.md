@@ -17,7 +17,7 @@ reading it SHALL use 300 / 25.4 dots per mm and say that the printer's resolutio
 **Source**: `firmware/main/pages/cable.html` `dpmm()`, `mm2d()`
 
 #### Scenario: Default label size at 300 dpi
-- **WHEN** the printer reports 12 dots/mm and the label is 60 x 20 mm
+- **WHEN** the printer reports 12 dots/mm (300 dpi, 11.811 true dots/mm) and the label is 60 x 20 mm
 - **THEN** the bitmap SHALL be 709 dots wide and 236 dots high
 
 #### Scenario: 203 dpi printer
