@@ -1,6 +1,10 @@
 #include "web.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +21,8 @@
 #include "printer_link.h"
 #include "remote_log.h"
 #include "settings.h"
+#include "store.h"
+#include "store_name.h"
 #include "temp_alarm.h"
 #include "temp_mon.h"
 #include "test_label.h"
@@ -30,6 +36,8 @@ static const char *TAG = "web";
 #define BODY_MAX 512
 #define SCAN_MAX_AGE_US (60LL * 1000 * 1000)
 #define AP_HOME "http://192.168.4.1/"
+#define STORE_CHUNK 1024   /* bytes moved between the socket and a store file at a time, from a heap buffer */
+#define STORE_API "/api/store/"
 /* The cached ^HH configuration is re-read when older than this */
 #define CFG_MAX_AGE_MS 60000
 /*
@@ -1180,6 +1188,7 @@ static void ip_str(uint32_t v, char out[16])
 
 static const notice_t s_bridge_notices[] = {
     {"saved", "Saved."},
+    {"store_erased", "Label storage erased."},
 };
 
 /* The Wi-Fi part of the bridge page: the latest join, the network, and joining another. */
@@ -1282,6 +1291,37 @@ static void send_firmware_section(httpd_req_t *req, const char *hostname)
         "</script>");
 }
 
+/* The state of label storage and the control that erases it: the Bridge page's section before Firmware. */
+static void send_store_section(httpd_req_t *req)
+{
+    store_state_t st = store_state();
+    char state[96];
+    size_t total = 0;
+    size_t used = 0;
+    if (st == STORE_READY && store_usage(&total, &used)) {
+        snprintf(state, sizeof(state), "ready, %u KB free of %u KB", (unsigned)((total - used) / 1024),
+                 (unsigned)(total / 1024));
+    } else if (st == STORE_ABSENT) {
+        snprintf(state, sizeof(state), "not present: flash the bridge once over USB");
+    } else {
+        snprintf(state, sizeof(state), "damaged");
+    }
+    char buf[900];
+    snprintf(buf, sizeof(buf),
+             "<fieldset id=store><legend>Label storage</legend>"
+             "<p>Designs saved by the label pages are kept in the bridge. Storage is %s.</p>",
+             state);
+    httpd_resp_sendstr_chunk(req, buf);
+    if (st != STORE_ABSENT) {
+        httpd_resp_sendstr_chunk(req,
+            "<form method=post action=/store_erase "
+            "onsubmit=\"return confirm('Erase label storage? Every saved design is lost and cannot be recovered.')\">"
+            "<button class=danger>Erase label storage</button> "
+            "<small>Every saved design is lost. Printing is not affected.</small></form>");
+    }
+    httpd_resp_sendstr_chunk(req, "</fieldset>");
+}
+
 /* GET /bridge: the bridge's own settings, kept in its flash. */
 static esp_err_t bridge_get_page(httpd_req_t *req)
 {
@@ -1365,6 +1405,7 @@ static esp_err_t bridge_get_page(httpd_req_t *req)
              rlog.enabled ? " checked" : "", rlog.level == 1 ? " selected" : "", rlog.level == 2 ? " selected" : "",
              rlog.level == 3 ? " selected" : "");
     httpd_resp_sendstr_chunk(req, buf);
+    send_store_section(req);
     send_firmware_section(req, net.hostname);
     return send_page_end(req);
 }
@@ -1936,6 +1977,278 @@ static esp_err_t forget_post(httpd_req_t *req)
     return ESP_OK;
 }
 
+/* A short plain-text reply for the store API; text ends in a newline. */
+static esp_err_t store_reply(httpd_req_t *req, const char *status, const char *text)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, text);
+}
+
+static esp_err_t store_unavailable(httpd_req_t *req)
+{
+    return store_reply(req, "503 Service Unavailable", "Label storage is not available on this bridge.\n");
+}
+
+/* Split the request's path after /api/store/ into collection and id (empty for a collection). On false the 400 has been sent. */
+static bool store_target(httpd_req_t *req, char coll[STORE_NAME_MAX + 1], char id[STORE_ID_MAX + 1])
+{
+    const char *rest = req->uri + strlen(STORE_API);
+    size_t n = strcspn(rest, "?");
+    char path[STORE_NAME_MAX + STORE_ID_MAX + 4];
+    if (strncmp(req->uri, STORE_API, strlen(STORE_API)) != 0 || n >= sizeof(path)) {
+        store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+        return false;
+    }
+    memcpy(path, rest, n);
+    path[n] = '\0';
+    if (!store_split_path(path, coll, id)) {
+        store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+        return false;
+    }
+    return true;
+}
+
+/* The guards every store route shares, up to and including the store state. True when the handler may go on. */
+static bool store_guard(httpd_req_t *req, bool write, esp_err_t *reply)
+{
+    if (on_ap(req)) {
+        *reply = to_setup_page(req);
+        return false;
+    }
+    if (write ? !same_origin(req) : !host_allowed(req)) {
+        *reply = cross_site(req);
+        return false;
+    }
+    if (store_state() != STORE_READY) {
+        *reply = store_unavailable(req);
+        return false;
+    }
+    return true;
+}
+
+/* GET /api/store/<collection>: the items as JSON, sent as the directory is read. */
+static esp_err_t store_list(httpd_req_t *req, const char *coll)
+{
+    char dir[sizeof(STORE_MOUNT) + STORE_NAME_MAX + 2];
+    snprintf(dir, sizeof(dir), STORE_MOUNT "/%.*s", STORE_NAME_MAX, coll);
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    if (httpd_resp_send_chunk(req, "{\"items\":[", HTTPD_RESP_USE_STRLEN) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    DIR *d = opendir(dir);   /* a collection nobody has written to has no directory: it lists as empty */
+    bool first = true;
+    const size_t tmp_len = strlen(STORE_TMP_SUFFIX);
+    while (d != NULL) {
+        struct dirent *e = readdir(d);
+        if (e == NULL) {
+            break;
+        }
+        size_t n = strlen(e->d_name);
+        if (!store_id_ok(e->d_name) || (n > tmp_len && strcmp(e->d_name + n - tmp_len, STORE_TMP_SUFFIX) == 0)) {
+            continue;
+        }
+        char file[sizeof(dir) + STORE_ID_MAX + 2];
+        snprintf(file, sizeof(file), "%s/%.*s", dir, STORE_ID_MAX, e->d_name);
+        struct stat sb;
+        if (stat(file, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+            continue;
+        }
+        char item[STORE_ID_MAX + 48];
+        snprintf(item, sizeof(item), "%s{\"id\":\"%.*s\",\"size\":%lu}", first ? "" : ",", STORE_ID_MAX, e->d_name,
+                 (unsigned long)sb.st_size);
+        first = false;
+        if (httpd_resp_send_chunk(req, item, HTTPD_RESP_USE_STRLEN) != ESP_OK) {
+            closedir(d);
+            return ESP_FAIL;
+        }
+    }
+    if (d != NULL) {
+        closedir(d);
+    }
+    size_t total = 0;
+    size_t used = 0;
+    store_usage(&total, &used);
+    char tail[80];
+    snprintf(tail, sizeof(tail), "],\"free\":%u,\"total\":%u}", (unsigned)(total > used ? total - used : 0),
+             (unsigned)total);
+    if (httpd_resp_send_chunk(req, tail, HTTPD_RESP_USE_STRLEN) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static esp_err_t store_get(httpd_req_t *req)
+{
+    esp_err_t reply;
+    if (!store_guard(req, false, &reply)) {
+        return reply;
+    }
+    char coll[STORE_NAME_MAX + 1];
+    char id[STORE_ID_MAX + 1];
+    if (!store_target(req, coll, id)) {
+        return ESP_OK;
+    }
+    if (id[0] == '\0') {
+        return store_list(req, coll);
+    }
+    char path[sizeof(STORE_MOUNT) + STORE_NAME_MAX + STORE_ID_MAX + 4];
+    if (!store_path(path, sizeof(path), coll, id, false, false)) {
+        return store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+    }
+    FILE *f = fopen(path, "rb");
+    if (f == NULL) {
+        return store_reply(req, "404 Not Found", "No such item.\n");
+    }
+    char *buf = malloc(STORE_CHUNK);
+    if (buf == NULL) {
+        fclose(f);
+        return store_reply(req, "500 Internal Server Error", "The bridge is out of memory.\n");
+    }
+    httpd_resp_set_type(req, "application/octet-stream");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = ESP_OK;
+    size_t n;
+    while (err == ESP_OK && (n = fread(buf, 1, STORE_CHUNK, f)) > 0) {
+        err = httpd_resp_send_chunk(req, buf, n);
+    }
+    if (err == ESP_OK && ferror(f)) {
+        err = ESP_FAIL;   /* ends the reply without its final chunk, so the client sees it cut short */
+    }
+    free(buf);
+    fclose(f);
+    return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
+}
+
+/* Remove the temporary file and say why the upload failed. The body is not fully read, so the connection is dropped. */
+static esp_err_t store_put_fail(httpd_req_t *req, const char *tmp, int err_no)
+{
+    unlink(tmp);
+    if (err_no == ENOSPC) {
+        store_reply(req, "507 Insufficient Storage", "Label storage is full.\n");
+    } else {
+        store_reply(req, "500 Internal Server Error", "The item could not be stored.\n");
+    }
+    return ESP_FAIL;
+}
+
+static esp_err_t store_put(httpd_req_t *req)
+{
+    esp_err_t reply;
+    if (!store_guard(req, true, &reply)) {
+        return reply;
+    }
+    char coll[STORE_NAME_MAX + 1];
+    char id[STORE_ID_MAX + 1];
+    if (!store_target(req, coll, id)) {
+        return ESP_OK;
+    }
+    char tmp[sizeof(STORE_MOUNT) + STORE_NAME_MAX + STORE_ID_MAX + sizeof(STORE_TMP_SUFFIX) + 4];
+    char path[sizeof(tmp)];
+    if (id[0] == '\0' || !store_path(tmp, sizeof(tmp), coll, id, true, true) ||
+        !store_path(path, sizeof(path), coll, id, false, false)) {
+        return store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+    }
+    size_t total = 0;
+    size_t used = 0;
+    store_usage(&total, &used);
+    if (req->content_len > STORE_ITEM_MAX) {
+        store_reply(req, "413 Content Too Large", "That item is too large for label storage.\n");
+        return ESP_FAIL;
+    }
+    if (req->content_len > (total > used ? total - used : 0)) {
+        store_reply(req, "507 Insufficient Storage", "Label storage is full.\n");
+        return ESP_FAIL;
+    }
+    char *buf = malloc(STORE_CHUNK);
+    if (buf == NULL) {
+        return store_reply(req, "500 Internal Server Error", "The bridge is out of memory.\n");
+    }
+    FILE *f = fopen(tmp, "wb");
+    if (f == NULL) {
+        int e = errno;
+        free(buf);
+        return store_put_fail(req, tmp, e);
+    }
+    size_t left = req->content_len;
+    int timeouts = 0;
+    while (left > 0) {
+        int r = httpd_req_recv(req, buf, left < STORE_CHUNK ? left : STORE_CHUNK);
+        if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) {
+            continue;
+        }
+        if (r <= 0) {
+            fclose(f);
+            free(buf);
+            return store_put_fail(req, tmp, 0);
+        }
+        timeouts = 0;
+        if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) {
+            int e = errno;
+            fclose(f);
+            free(buf);
+            return store_put_fail(req, tmp, e);
+        }
+        left -= (size_t)r;
+    }
+    free(buf);
+    if (fclose(f) != 0) {
+        return store_put_fail(req, tmp, errno);
+    }
+    if (rename(tmp, path) != 0) {   /* LittleFS replaces an existing item atomically */
+        return store_put_fail(req, tmp, errno);
+    }
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+static esp_err_t store_delete(httpd_req_t *req)
+{
+    esp_err_t reply;
+    if (!store_guard(req, true, &reply)) {
+        return reply;
+    }
+    char coll[STORE_NAME_MAX + 1];
+    char id[STORE_ID_MAX + 1];
+    if (!store_target(req, coll, id)) {
+        return ESP_OK;
+    }
+    char path[sizeof(STORE_MOUNT) + STORE_NAME_MAX + STORE_ID_MAX + 4];
+    if (id[0] == '\0' || !store_path(path, sizeof(path), coll, id, false, false)) {
+        return store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+    }
+    if (unlink(path) != 0) {
+        if (errno == ENOENT) {
+            return store_reply(req, "404 Not Found", "No such item.\n");
+        }
+        return store_reply(req, "500 Internal Server Error", "The item could not be removed.\n");
+    }
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, NULL, 0);
+}
+
+/* POST /store_erase: format the label store and mount it again. */
+static esp_err_t store_erase_post(httpd_req_t *req)
+{
+    if (on_ap(req)) {
+        return to_setup_page(req);
+    }
+    if (!same_origin(req)) {
+        return cross_site(req);
+    }
+    esp_err_t err = store_erase();
+    if (err == ESP_ERR_NOT_FOUND) {
+        return fail(req, "400 Bad Request", "This bridge has no label storage to erase.", "/bridge#store");
+    }
+    if (err != ESP_OK) {
+        return fail(req, "500 Internal Server Error", "Label storage could not be erased.", "/bridge#store");
+    }
+    ESP_LOGW(TAG, "label storage erased from the web page");
+    return redirect_to(req, "/bridge?done=store_erased");
+}
+
 /* Captive portal: any unknown URL asked over the setup AP goes to the setup page. */
 static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t err)
 {
@@ -1949,10 +2262,15 @@ static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t err)
 void web_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_open_sockets = 4;
+    cfg.max_open_sockets = 8;
+    cfg.keep_alive_enable = true;
+    cfg.keep_alive_idle = 30;
+    cfg.keep_alive_interval = 5;
+    cfg.keep_alive_count = 3;
     cfg.stack_size = 8192;
     cfg.lru_purge_enable = true;
-    cfg.max_uri_handlers = 24;
+    cfg.max_uri_handlers = 32;
+    cfg.uri_match_fn = httpd_uri_match_wildcard;
     httpd_handle_t server;
     if (httpd_start(&server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "HTTP server failed to start");
@@ -1981,6 +2299,10 @@ void web_start(void)
         {.uri = "/pstprnt", .method = HTTP_POST, .handler = pstprnt_post},
         {.uri = "/pstprnt", .method = HTTP_OPTIONS, .handler = pstprnt_options},
         {.uri = "/boot_other", .method = HTTP_POST, .handler = boot_other_post},
+        {.uri = "/api/store/*", .method = HTTP_GET, .handler = store_get},
+        {.uri = "/api/store/*", .method = HTTP_PUT, .handler = store_put},
+        {.uri = "/api/store/*", .method = HTTP_DELETE, .handler = store_delete},
+        {.uri = "/store_erase", .method = HTTP_POST, .handler = store_erase_post},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         esp_err_t err = httpd_register_uri_handler(server, &uris[i]);
