@@ -122,7 +122,7 @@ page table and links to Status, Printer and Bridge; the printer facts and store 
 printer state (head open, media out, paused) from `GET /api/status`; the store operations; stock presets; and
 printing.
 
-**Source**: `firmware/main/pages/kit.js` `Kit.init()`, `Kit.nav()`
+**Source**: `firmware/main/pages/kit.js` `Kit.init()`, `drawNav()`
 
 #### Scenario: A page added later
 - **WHEN** a third page is added to the page table
@@ -153,7 +153,7 @@ When the store is not ready, the kit SHALL show one notice that saving is off, w
 its one-off USB flash (store absent), or label storage is damaged and can be erased on the Bridge page (mount
 failed). Pages SHALL disable their save controls and SHALL NOT fall back to the browser's own storage.
 
-**Source**: `firmware/main/pages/kit.js` `Kit.storeNotice()`
+**Source**: `firmware/main/pages/kit.js` `storeNotice()`
 
 #### Scenario: Updated over the air only
 - **WHEN** a label page opens on a bridge with no `storage` partition
@@ -195,7 +195,7 @@ overriding darkness and speed for one design. Values SHALL be held to the ranges
 When a fresh reading names a different loaded stock from the one the page is working with, the kit SHALL show a
 notice naming the reported length, with a link to `/`. It MUST NOT navigate by itself.
 
-**Source**: `firmware/main/pages/kit.js` `Kit.stockNotice()`
+**Source**: `firmware/main/pages/kit.js` `stockNotice()`
 
 #### Scenario: Roll swapped under an open page
 - **GIVEN** the cable page is open on 20 mm stock
