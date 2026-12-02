@@ -247,6 +247,31 @@ refused.
 The first flash with this two-slot layout must be over USB (`idf.py flash`), since the partition table and the
 bootloader that does the rollback are not updated over the network. The settings survive it.
 
+### Label storage: one flash over USB
+
+Firmware from this version keeps saved label designs in a storage partition. The partition table can only be changed
+over USB, so each bridge needs one flash over USB. The flash still has two firmware slots.
+
+A bridge updated only over the network keeps working and printing. Saving designs is off until the USB flash, and the
+Bridge page's Label storage section says "Storage is not present: flash the bridge once over USB."
+
+The flash keeps the Wi-Fi network and all the bridge's settings, because they are in a part of the flash the new layout
+leaves where it is. The bridge starts from the first firmware slot afterwards.
+
+From `firmware/`, with the ESP-IDF environment set up as in the Firmware section above:
+
+```
+idf.py -p <port> flash
+```
+
+Never use `idf.py erase-flash` or `esptool erase_flash` for this. They erase the settings and the Wi-Fi network too.
+
+After the flash, the Bridge page's Label storage section says "Storage is ready", with the free space. Later firmware
+updates go over the network as before and keep the stored designs.
+
+If that section ever says "Storage is damaged", the "Erase label storage" button makes a new, empty store. Every saved
+design is lost, so keep copies of your designs as files.
+
 ## Setting up
 
 1. **Join Wi-Fi.** On first start the bridge opens an open network called `ZebSerial-XXXX`. Join it; the set-up page
