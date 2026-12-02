@@ -185,7 +185,7 @@ message HTML-escaped in a `note bad` paragraph, and a Back link to the page the 
 
 ### Requirement: Status JSON
 `GET /api/status` SHALL reply `application/json` with `Cache-Control: no-store` and the objects `wifi`, `config`,
-`printer`, `bridge`, `rlog`, `ota`, then `chip_temp`, `uptime_s`, `version` and `built`, with the fields listed in
+`printer`, `bridge`, `rlog`, `ota`, then `chip_temp`, `heap`, `uptime_s`, `version` and `built`, with the fields listed in
 Notes. Each call MUST first call `printer_link_want_status()` so a printer that sleeps is asked again.
 
 **Source**: `firmware/main/web.c` `status_get()`; `firmware/main/printer_link.h` `printer_link_want_status()`
@@ -197,6 +197,10 @@ Notes. Each call MUST first call `printer_link_want_status()` so a printer that 
 #### Scenario: Temperature not yet read
 - **WHEN** the chip temperature has no valid reading
 - **THEN** `chip_temp` SHALL be `null`
+
+#### Scenario: Memory figures
+- **WHEN** a client reads the status
+- **THEN** `heap.min` SHALL be no greater than `heap.free`, and `heap.largest` SHALL be no greater than `heap.free`
 
 ### Requirement: Status JSON size limit
 The bridge SHALL build the status JSON in a 3072-byte heap buffer. If allocation fails it MUST reply HTTP 500 "out of
@@ -238,7 +242,7 @@ other error "No complete reply to ^HH from the printer".
 
 ### Requirement: Status page contents
 `GET /` off the access point SHALL serve the Status page: a Printer table (Printer, Language, Status, Serial link), a
-Bridge table (Wi-Fi, Access point, Address, IPv6, Print client, Jobs, Bytes, Remote log, Chip temperature, Uptime,
+Bridge table (Wi-Fi, Access point, Address, IPv6, Print client, Jobs, Bytes, Remote log, Chip temperature, Memory, Uptime,
 Firmware), and the printer configuration. It MUST offer no setting changes; its only button re-reads the
 configuration with `?refresh=1`.
 
@@ -689,6 +693,9 @@ stored as described in device-settings and act as described in remote-log.
 - `rlog`: `enabled`, `listener`, `sent`, `dropped`
 - `ota`: see ota-updates (OTA state in the status API)
 - `chip_temp`: `null` or {`c`, `max_c`, `hot`, `warn_c`}
+- `heap`: {`free`, `min`, `largest`} in bytes: free heap now (`esp_get_free_heap_size()`), the lowest it has been
+  since boot (`esp_get_minimum_free_heap_size()`), and the largest single free block
+  (`heap_caps_get_largest_free_block(MALLOC_CAP_DEFAULT)`)
 - `uptime_s`, `version`, `built` ("<date> <time>" of the build)
 
 ### Settings form keys
