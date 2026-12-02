@@ -367,3 +367,10 @@ a bullet under Notes, Known deviations in the owning spec when the change is arc
   (`firmware/main/pages/cable.html:575` `loadStored()`) and then writes whole items (`:531` `saveNow()`), with no
   read-merge-write. A tab left open on one device overwrites the rows and settings saved from another at its next
   change.
+- label-pages, media tracking in the label body: with a Continuous preset both pages send `^LL` from the page's or
+  design's own length (`firmware/main/pages/cable.html:799`, `designer.html:2320`), not the preset's. A label
+  shorter than the preset by more than `STOCK_MATCH_MM` may leave the printer reporting a length that no longer
+  matches the preset, and the next job then carries `^MNY`. Not yet tried on continuous stock.
+- label-store, Bounded uploads: a refused or timed-out PUT can close up to one receive timeout (5 s) after
+  `STORE_PUT_MAX_MS` (`firmware/main/web.c` `store_put()`), and `KIT_STORE_KB_MS` in `kit.js` is not yet timed
+  against the real store.

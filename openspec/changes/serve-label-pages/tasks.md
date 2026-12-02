@@ -595,3 +595,26 @@ the job".
       Waits for: the lead, after the last change. The OpenSpec, page JavaScript and node test gates were run with each document commit; the host tests and the firmware build were not (the documents change no code).
 - [ ] 3.5.6 Commit: "Label pages: specs, README and project context as built". Push.
       Waits for: 3.5.1 and 3.5.2. The documents were committed on their own, in "Label pages proposal: the deltas, design and task list follow the code as built" and "Label pages: README and project context as built"; push with the next push of the branch.
+
+### After the USB flash: checks from the final review
+
+These came from the whole-branch review and wait for the bridge on the new partition table.
+
+- [ ] F.1 First boot logs "first use, formatting storage", then "formatted and mounted", with no panic; the second
+      boot says "mounted". Record the "main stack" line of the first boot (under about 1 KB unused: raise
+      `CONFIG_ESP_MAIN_TASK_STACK_SIZE`).
+- [ ] F.2 Wi-Fi and settings kept; storage reads ready with about 630 KB free.
+- [ ] F.3 curl: PUT, GET, list, DELETE; a 33-character id, `designs/..` and `designs/%2e%2e` give 400; a chunked
+      PUT gives 411; over 256 KB gives 413; a full store gives 507 and the earlier item is intact.
+- [ ] F.4 A PUT cut half way leaves the old item; a slow PUT to a bad name is closed within about 65 s.
+- [ ] F.5 Time a 200 KB save (against `KIT_STORE_KB_MS`) while a port 9100 job runs; note the lowest heap.
+- [ ] F.6 Erase from the Bridge page: time it. Power cut during a save and during an erase: the bridge boots.
+- [ ] F.7 OTA after the flash keeps the designs; "Go back" works.
+- [ ] F.8 A preset with darkness, speed, method and tracking: no blank label first; a power cycle restores the
+      printer's own values. Mark, Gap and Continuous tracking each print (Continuous: see Known deviations).
+- [ ] F.9 A 10-row Designer batch while the cable page is used from a second device.
+- [ ] F.10 The same design edited on two devices asks before overwriting; the cable page on two devices (Known
+      deviations).
+- [ ] F.11 Touch: drag, corner resize and marquee on a tablet.
+- [ ] F.12 Nudge across at -8 (does `^LH` take a negative x), and a bitmap over 99,999 bytes.
+
