@@ -76,9 +76,7 @@ The bridge SHALL serve the store under `/api/store/`:
 ### Requirement: Safe writes and limits
 A `PUT` SHALL be written in chunks to a temporary file and renamed over the item only when the whole body has
 arrived and been written, so a failed upload leaves the earlier item. A body longer than `STORE_ITEM_MAX` (256 KB)
-MUST get 413 without being read. A body that does not fit the free space MUST get 507, and the bridge SHALL read
-the rest of that body so the client receives the reply. An upload SHALL be abandoned after `STORE_PUT_MAX_MS`
-(60000 ms). Temporary files SHALL NOT appear in listings and SHALL be removed at mount.
+MUST get 413 without being read. Temporary files SHALL NOT appear in listings and SHALL be removed at mount.
 
 **Source**: `firmware/main/web.c` `store_put()`; `firmware/main/store.c` `store_init()` (temporary file sweep), `STORE_ITEM_MAX`, `STORE_TMP_SUFFIX`
 
@@ -90,6 +88,21 @@ the rest of that body so the client receives the reply. An upload SHALL be aband
 #### Scenario: Store full
 - **WHEN** a PUT is larger than the free space
 - **THEN** the bridge SHALL reply 507 and the earlier item, if any, SHALL be unchanged
+
+### Requirement: Full store and slow uploads
+A body that does not fit the free space MUST get 507, and the bridge SHALL read the rest of that body so the client
+receives the reply. An upload not finished within `STORE_PUT_MAX_MS` (60000 ms) SHALL be abandoned with 408, leaving
+the earlier item.
+
+**Source**: `firmware/main/web.c` `store_put()`, `STORE_PUT_MAX_MS`
+
+#### Scenario: Browser saving to a full store
+- **WHEN** a page PUTs a design larger than the free space
+- **THEN** the page SHALL receive the 507 reply, not a network error
+
+#### Scenario: Stalled upload
+- **WHEN** a client sends a few bytes at a time and is not finished after 60 s
+- **THEN** the bridge SHALL reply 408, remove the temporary file and serve other clients again
 
 ### Requirement: Store guards
 Store routes SHALL pass the Host header guard. `PUT` and `DELETE` SHALL also pass the cross-site POST guard (see
