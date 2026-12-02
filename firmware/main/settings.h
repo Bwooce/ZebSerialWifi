@@ -74,6 +74,10 @@ esp_err_t settings_clear_net(void);
 bool settings_get_flag(const char *key);
 esp_err_t settings_set_flag(const char *key, bool value);
 
+/* Reads a flag as three states: ESP_OK with *value, ESP_ERR_NVS_NOT_FOUND when the key (or the namespace) is absent,
+ * or any other NVS error. */
+esp_err_t settings_read_flag(const char *key, bool *value);
+
 /* Copies of the log sent to an iot_log receiver; see remote_log.h. */
 typedef struct {
     bool enabled;

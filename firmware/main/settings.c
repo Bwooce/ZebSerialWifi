@@ -276,6 +276,22 @@ bool settings_get_flag(const char *key)
     return v != 0;
 }
 
+esp_err_t settings_read_flag(const char *key, bool *value)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    esp_err_t err = nvs_open(NS, NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_get_u8(h, key, &v);
+    nvs_close(h);
+    if (err == ESP_OK) {
+        *value = v != 0;
+    }
+    return err;
+}
+
 esp_err_t settings_set_flag(const char *key, bool value)
 {
     nvs_handle_t h;
