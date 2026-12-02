@@ -706,7 +706,8 @@ const presetIdOk = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(
 const cleanVarName = s => String(s).toUpperCase().replace(/[^A-Z0-9_]/g, '_').replace(/^_+|_+$/g, '').slice(0, VAR_NAME_MAX).replace(/_+$/, '');
 
 // The size of a new design: the label the printer reports, in its own dots, at the resolution its dpmm names (8 is
-// 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM at the true pitch of that resolution.
+// 203 dpi, 12 is 300 dpi). With no usable size, STARTER_W_MM x STARTER_L_MM at the true pitch of that resolution: a
+// printer that reports 12 dots/mm and no label size gets the starter at 300 dpi; with no reading at all, 203 dpi.
 function newStock(printer) {
   const p = printer || {};
   const dpi = p.dpmm === 12 ? 300 : 203;
@@ -790,10 +791,12 @@ function cleanDesign(raw, env) {
   if ([W, H, wMm, lMm].some(v => Number.isNaN(v))) return no('a bad label size');
   const feed = sv('feed') === undefined ? 'normal' : sv('feed');
   if (!FEEDS.includes(feed)) return no('a bad feed direction');
-  // a design without dots gets them from millimetres by the nominal rule, once; they are kept from then on
-  const stock = { W: W !== undefined ? Math.round(W) : clampDots(nominalDots(wMm !== undefined ? wMm : STARTER_W_MM, dpi)),
-                  H: H !== undefined ? Math.round(H) : clampDots(nominalDots(lMm !== undefined ? lMm : STARTER_L_MM, dpi)),
+  // a design without dots gets them from millimetres by the nominal rule, once; they are kept from then on. A side
+  // that comes out over DESIGN_DOTS_MAX is refused, never cut.
+  const stock = { W: W !== undefined ? Math.round(W) : Math.max(1, nominalDots(wMm !== undefined ? wMm : STARTER_W_MM, dpi)),
+                  H: H !== undefined ? Math.round(H) : Math.max(1, nominalDots(lMm !== undefined ? lMm : STARTER_L_MM, dpi)),
                   dpi, feed, presetId: null };
+  if (!dotsOk(stock.W) || !dotsOk(stock.H)) return no(`a label side over ${DESIGN_DOTS_MAX} dots`);
   const pid = own(s, 'presetId');
   if (pid === undefined) { const m = env.match ? env.match(stock.W, stock.H, dpi) : null; stock.presetId = m && presetIdOk(m.id) ? m.id : null; }
   else stock.presetId = presetIdOk(pid) ? pid : null;
@@ -836,23 +839,33 @@ function parseDesignFile(text, env) {
   return r;
 }
 
-// ---- the index of designs on the bridge: [{ id, name, dpi, W, H, presetId, lastUsed }] ----
-const indexEntry = (d, lastUsed) => ({ id: d.id, name: d.name, dpi: d.stock.dpi, W: d.stock.W, H: d.stock.H,
-                                       presetId: d.stock.presetId || null, lastUsed });
+// ---- the index of designs on the bridge: [{ id, name, dpi, W, H, presetId, lastUsed, saved }] ----
+// lastUsed moves on every save and every print; saved only when the body is written. An entry from an older index has
+// no saved time and is read as 0.
+const indexEntry = (d, lastUsed, saved = 0) => ({ id: d.id, name: d.name, dpi: d.stock.dpi, W: d.stock.W, H: d.stock.H,
+                                                  presetId: d.stock.presetId || null, lastUsed, saved });
 // A stored index, entry by entry, each rebuilt from known keys; anything unusable is dropped. null when it is not an array.
 function cleanIndex(raw) {
   if (!Array.isArray(raw)) return null;
   const out = [], seen = new Set();
   for (const e of raw) {
     const id = own(e, 'id'), dpi = own(e, 'dpi'), W = own(e, 'W'), H = own(e, 'H'), name = own(e, 'name'), used = own(e, 'lastUsed');
-    const pid = own(e, 'presetId');
+    const pid = own(e, 'presetId'), saved = own(e, 'saved');
     if (!designIdOk(id) || seen.has(id)) continue;
     if (!(dpi === 203 || dpi === 300) || !dotsOk(W) || !dotsOk(H)) continue;
     seen.add(id);
     out.push({ id, name: typeof name === 'string' ? name.slice(0, NAME_MAX) : 'Untitled', dpi, W: Math.round(W), H: Math.round(H),
-               presetId: presetIdOk(pid) ? pid : null, lastUsed: isNum(used) && used >= 0 ? used : 0 });
+               presetId: presetIdOk(pid) ? pid : null, lastUsed: isNum(used) && used >= 0 ? used : 0,
+               saved: isNum(saved) && saved >= 0 ? saved : 0 });
   }
   return out;
+}
+// The design ids of a listing ({ id, size } items) to compare with the index. A body this page found unreadable
+// (bad: id -> the size it had then) and that has no index entry is left out while its size is unchanged, so it is not
+// read again on every comparison; it is shown as unreadable instead. indexIds: the ids in the index.
+function listedIds(items, bad, indexIds) {
+  const inIndex = new Set(indexIds);
+  return items.filter(i => designIdOk(i.id) && (inIndex.has(i.id) || bad.get(i.id) !== i.size)).map(i => i.id);
 }
 // listIds: the ids the bridge lists (without "index"). missing: listed but not in the index; gone: in the index only.
 function indexMismatch(listIds, index) {
@@ -861,16 +874,24 @@ function indexMismatch(listIds, index) {
   return { same: !missing.length && !gone.length, missing, gone };
 }
 // The stored index with this page's changes put in by id (changes: id -> entry, or null for a deleted design). Entries
-// this page did not touch are kept. For the same id the entry with the newer lastUsed wins; a deletion always does.
-function applyIndexChanges(stored, changes) {
+// this page did not touch are kept. For the same id the name, size and saved time come from the entry saved later (this
+// page's on a tie), and lastUsed is the later of the two; a deletion always wins. The ids in `wins` are bodies this page
+// has just written: their entry is taken whole, whatever another device's clock says.
+function applyIndexChanges(stored, changes, wins) {
   const out = stored.slice();
   for (const [id, e] of changes) {
     const i = out.findIndex(x => x.id === id);
     if (e === null) { if (i >= 0) out.splice(i, 1); continue; }
-    if (i < 0) out.push(e);
-    else if (e.lastUsed >= out[i].lastUsed) out[i] = e;
+    if (i < 0) { out.push(e); continue; }
+    const s = out[i], body = (wins && wins.has(id)) || (e.saved || 0) >= (s.saved || 0) ? e : s;
+    out[i] = Object.assign({}, body, { lastUsed: Math.max(e.lastUsed, s.lastUsed) });
   }
   return out;
+}
+// What to write to the index: the stored index read just before (null when that read failed) with this page's changes.
+// With no stored index read, nothing is written and the changes wait (behind).
+function planIndexWrite(stored, changes, wins) {
+  return stored ? { write: applyIndexChanges(stored, changes, wins), behind: false } : { write: null, behind: true };
 }
 // The index rebuilt against the listing. base: the stored index with this page's changes. Entries that are listed stay
 // as they are; entries whose design is not listed go. A listed design missing from base gets the entry read from its
@@ -882,17 +903,28 @@ function rebuildIndex(base, listIds, found, known) {
   for (const id of listIds) {
     if (have.has(id)) continue;
     const k = known.get(id), f = found.get(id);
-    if (f) out.push({ id: f.id, name: f.name, dpi: f.dpi, W: f.W, H: f.H, presetId: f.presetId, lastUsed: k ? k.lastUsed : 0 });
+    if (f) out.push({ id: f.id, name: f.name, dpi: f.dpi, W: f.W, H: f.H, presetId: f.presetId, lastUsed: k ? k.lastUsed : 0, saved: k ? k.saved || 0 : 0 });
     else if (k) out.push(k);
     have.add(id);
   }
   return out;
 }
-// A design changed on another device since this page loaded it: the stored entry's lastUsed is newer than the one this
-// page loaded (loaded is undefined for a design this page made, which has nothing to compare).
+// A design changed on another device since this page loaded it: the stored entry's saved time is later than the one
+// this page loaded (loaded is undefined for a design this page made, which has nothing to compare). A print elsewhere
+// moves lastUsed only, so it is not a change.
 function editConflict(stored, id, loaded) {
   const e = stored.find(x => x.id === id);
-  return !!e && isNum(loaded) && e.lastUsed > loaded;
+  return !!e && isNum(loaded) && (e.saved || 0) > loaded;
+}
+// The sentence for a typed label size over DESIGN_DOTS_MAX at a resolution.
+const labelLimitSentence = dpi => `A label side can be at most ${dotsToMm(DESIGN_DOTS_MAX, dpi).toFixed(1)} mm at ${dpi} dpi.`;
+// A variable name made from an element's name, not in `used`: cleanVarName() of it (FIELD when nothing is left), with
+// _2, _3 ... added, the name cut so the whole stays within VAR_NAME_MAX.
+function autoVarName(name, used) {
+  const base = cleanVarName(name) || 'FIELD';
+  let n = base;
+  for (let i = 2; used.has(n); i++) { const sfx = '_' + i; n = base.slice(0, VAR_NAME_MAX - sfx.length).replace(/_+$/, '') + sfx; }
+  return n;
 }
 // Does a save write? An explicit Save writes anything not yet stored; leaving the editor, switching design and printing
 // write only unsaved changes, so an unedited starter or new design is never stored by them.
@@ -916,8 +948,10 @@ function pickFirst(index, loaded, lengthMm) {
 }
 
 // ---- print rows kept in page-designer/rows: { <design id>: { rows: [{ v: { VAR: text }, q }], used } } ----
-const ROWS_MAX = 100;                   // rows kept for one design
-const ROWS_DESIGNS_MAX = 20;            // designs whose rows are kept; the least recently used go first
+// The item is small beside the 640 KB store: ROWS_ITEM_MAX at most, the least recently used designs dropped first.
+const ROWS_MAX = 200;                   // rows kept for one design
+const ROWS_DESIGNS_MAX = 40;            // designs whose rows are kept; the least recently used go first
+const ROWS_ITEM_MAX = 48 * 1024;        // bytes of the stored item
 const ROW_VARS_MAX = 50;                // values kept in one row
 const ROW_VALUE_MAX = 200;              // characters of one value
 const ROW_QTY_MAX = 9999;               // labels for one row
@@ -953,13 +987,20 @@ function cleanRows(raw) {
   return new Map(all.sort((a, b) => b[1].used - a[1].used).slice(0, ROWS_DESIGNS_MAX));
 }
 // The item to store, from the Map: the most recently used designs first, then the least recently used dropped until it
-// fits in an item, and as a last resort rows dropped from the end of the one left.
+// fits in ROWS_ITEM_MAX, and as a last resort rows dropped from the end of the one left.
 function rowsItem(map) {
   const list = [...map].sort((a, b) => b[1].used - a[1].used).slice(0, ROWS_DESIGNS_MAX).map(([id, e]) => [id, { rows: e.rows.slice(), used: e.used }]);
   const item = () => Object.fromEntries(list);
-  while (list.length > 1 && utf8Len(JSON.stringify(item())) > DESIGN_ITEM_MAX) list.pop();
-  while (list.length && list[0][1].rows.length && utf8Len(JSON.stringify(item())) > DESIGN_ITEM_MAX) list[0][1].rows.pop();
+  while (list.length > 1 && utf8Len(JSON.stringify(item())) > ROWS_ITEM_MAX) list.pop();
+  while (list.length && list[0][1].rows.length && utf8Len(JSON.stringify(item())) > ROWS_ITEM_MAX) list[0][1].rows.pop();
   return item();
+}
+// The stored rows (a Map from cleanRows() of the item read just before) with this page's changes put in by design id:
+// changes is id -> { rows, used }, or null for a design this page deleted. Designs this page did not change are kept.
+function mergeRows(stored, changes) {
+  const out = new Map(stored);
+  for (const [id, e] of changes) { if (e === null) out.delete(id); else out.set(id, e); }
+  return out;
 }
 
 // ---- stored size ----
@@ -1042,7 +1083,7 @@ const nenv = () => ({ uid, match: (W, H, dpi) => Stocks.match(W, H, dpi) });
 
 // ---------- starter design ----------
 // A design nobody has saved yet: one text element on the label the printer reports, in the printer's own dots, or on
-// STARTER_W_MM x STARTER_L_MM at 203 dpi when there is no reading (see newStock()).
+// STARTER_W_MM x STARTER_L_MM at the reported resolution, 203 dpi when there is no reading (see newStock()).
 function starterDesign(printer) {
   const stock = newStock(printer), { W, H, dpi } = stock;
   const d = { id: makeDesignId(Designs.ids()), name: 'Starter', stock, elements: [] };
@@ -1376,10 +1417,10 @@ const App = {
 // ---------- designs on the bridge ----------
 // designs/<id> is one design; designs/index lists them (see indexEntry()). Nothing is written while a design is edited:
 // Save writes it, and leaving the editor, switching design and printing write unsaved changes only (saveWanted()). The
-// body is written first. The index is then read, this page's change merged into it by id (applyIndexChanges()) and
-// written back, so another tab's or device's entries are kept. A failed index write is remembered and tried again on
-// the next save and when the design list opens. The index is rebuilt from the listing only when it is absent or
-// disagrees with the listing, never after a failed read. A bridge that cannot store keeps designs in memory.
+// body is written first. The index is then read again, this page's change merged into it by id (applyIndexChanges())
+// and written back at once, so another tab's or device's entries are kept. A failed index read or write is remembered
+// and tried again on the next save and when the design list opens. The index is rebuilt from the listing only when it
+// is absent or disagrees with the listing, never after a failed read. A bridge that cannot store keeps designs in memory.
 const DESIGN_COLL = 'designs', INDEX_ITEM = 'index';
 // Everything that reads designs to change the index, and everything that writes it, runs one at a time, in order:
 // saves, deletes, prints counted as a use, and rebuilds. A delete therefore waits for a save of the same design.
@@ -1390,8 +1431,10 @@ const Designs = {
   error: '',
   behind: false,       // some of this page's changes are not in the stored index yet
   changes: new Map(),  // id -> entry, or null for a deleted design: this page's changes not yet in the stored index
-  loaded: new Map(),   // id -> the lastUsed of the design when this page loaded it or last saved it
+  loaded: new Map(),   // id -> the saved time of the design when this page loaded it or last saved it
   mem: new Map(),      // id -> { json, exported }, when the bridge cannot store designs
+  bad: new Map(),      // id -> the size of a stored body found unreadable this session (null when not known)
+  sizes: new Map(),    // id -> size of each stored body, from the last listing
   ready() { return Kit.state.store === 'ready'; },
   ids() { return (this.index || []).map(e => e.id); },
   // newest first; the open design is included even when it has not been saved yet
@@ -1428,28 +1471,41 @@ const Designs = {
     try { await Kit.store.put(DESIGN_COLL, INDEX_ITEM, next); this.changes.clear(); this.behind = false; }
     catch { this.behind = true; }      // tried again on the next save and when the design list opens
   },
-  // This page's changes written into the stored index: read, merged by id, written. With no readable index, nothing is
-  // written and the changes wait; with none at all, it is rebuilt from the listing.
-  async merge(s) {
-    if (!s) { this.index = applyIndexChanges(this.index || [], this.changes); this.behind = true; return; }
+  // This page's changes written into the stored index: s is the index read just before, merged by id and written (see
+  // planIndexWrite()). With no readable index nothing is written and the changes wait; an index that was never read
+  // stays unread (null), so it is still read again later, and is never replaced by this page's few entries. With no
+  // index at all, it is rebuilt from the listing. wins: ids whose body this page has just written.
+  async merge(s, wins) {
+    const plan = planIndexWrite(s ? s.stored : null, this.changes, wins);
+    if (!plan.write) { if (this.index) this.index = applyIndexChanges(this.index, this.changes, wins); this.behind = true; return; }
     if (s.absent) { try { await this.reconcile(null, s); return; } catch { /* the listing failed: the changes are written alone */ } }
-    await this.putIndex(applyIndexChanges(s.stored, this.changes));
+    await this.putIndex(plan.write);
   },
   async readOrNull() { try { return await this.readStored(); } catch { return null; } },
   // Compares the index with the listing; rebuilds it when it is absent or they disagree, or writes this page's waiting
   // changes. Missing designs are read one at a time (the bridge has one server task). A failed read of the index throws,
   // and nothing is written. Resolves the listing ({ items, free, total }).
+  // A body the sanitiser refuses, with no entry, is remembered with its size and shown as unreadable (listedIds()).
   async reconcile(listing, stored) {
     const r = listing || await Kit.store.list(DESIGN_COLL);
-    const ids = r.items.map(i => i.id).filter(designIdOk);
+    this.sizes = new Map(r.items.map(i => [i.id, i.size]));
     const s = stored || await this.readStored();
-    const base = applyIndexChanges(s.stored, this.changes), dec = indexMismatch(ids, base);
+    const base = applyIndexChanges(s.stored, this.changes), ids = listedIds(r.items, this.bad, base.map(e => e.id));
+    const dec = indexMismatch(ids, base);
     if (dec.same && !s.absent && !this.changes.size) { this.index = base; return r; }
     const known = new Map((this.index || []).concat(base).map(e => [e.id, e]));
     const found = new Map();
-    for (const id of dec.missing) { try { found.set(id, indexEntry(await this.read(id), 0)); } catch { /* kept as known, else left out */ } }
-    await this.putIndex(rebuildIndex(base, ids, found, known));
+    for (const id of dec.missing) {
+      try { found.set(id, indexEntry(await this.read(id), 0)); }
+      catch (e) { if (e.damaged && !known.has(id)) this.bad.set(id, this.sizes.get(id)); }   // kept as known, else left out
+    }
+    await this.putIndex(rebuildIndex(base, listedIds(r.items, this.bad, base.map(e => e.id)), found, known));
     return r;
+  },
+  // stored bodies refused this session that have no index entry, for the design list: [{ id, size }]
+  unreadable() {
+    const have = new Set((this.index || []).map(e => e.id));
+    return [...this.bad].filter(([id]) => !have.has(id)).map(([id, size]) => ({ id, size }));
   },
   async read(id) {
     if (!this.ready()) {
@@ -1460,28 +1516,34 @@ const Designs = {
     const raw = await Kit.store.get(DESIGN_COLL, id);
     if (raw === null) throw new Error('That design is no longer on the bridge.');
     const r = cleanDesign(raw, nenv());
-    if (!r.ok) throw new Error('That stored design is damaged' + (r.why ? ' (' + r.why + ')' : '') + '.');
+    if (!r.ok) {
+      if (!this.bad.has(id)) this.bad.set(id, this.sizes.has(id) ? this.sizes.get(id) : null);
+      throw Object.assign(new Error('That stored design is damaged' + (r.why ? ' (' + r.why + ')' : '') + '.'), { damaged: true });
+    }
     r.design.id = id;
     return r.design;
   },
-  // read to be shown: what it was last used at is remembered, to notice a later change on another device
+  // read to be shown: when it was last saved is remembered, to notice a later save on another device
   async open(id) {
     const d = await this.read(id), e = (this.index || []).find(x => x.id === id);
-    if (e) this.loaded.set(id, e.lastUsed); else this.loaded.delete(id);
+    if (e) this.loaded.set(id, e.saved || 0); else this.loaded.delete(id);
     return d;
   },
-  // ask(d) resolves 'over', 'copy' or '' when the design was changed on another device since this page loaded it
+  // ask(d) resolves 'over', 'copy' or '' when the design was changed on another device since this page loaded it; ''
+  // throws an Error marked conflict, and nothing is written. The first read of the index is for that check only: the
+  // index is read again after the body is written and any question answered, and written straight after.
   async save(d, ask) {
-    const s = await this.readOrNull();             // unreadable: the body is still written, the index waits
-    if (s && editConflict(s.stored, d.id, this.loaded.get(d.id))) {
+    const first = await this.readOrNull();         // unreadable: no check, the body is still written
+    if (first && editConflict(first.stored, d.id, this.loaded.get(d.id))) {
       const how = await ask(d);
-      if (how === 'copy') { d.id = makeDesignId(this.ids().concat(s.stored.map(e => e.id))); d.name = (d.name + ' (copy)').slice(0, NAME_MAX); }
-      else if (how !== 'over') throw new Error('it was changed on another device, and was not saved over.');
+      if (how === 'copy') { d.id = makeDesignId(this.ids().concat(first.stored.map(e => e.id))); d.name = (d.name + ' (copy)').slice(0, NAME_MAX); }
+      else if (how !== 'over') throw Object.assign(new Error('it was changed on another device, and was not saved over.'), { conflict: true });
     }
     await Kit.store.put(DESIGN_COLL, d.id, d);
-    const e = indexEntry(d, Date.now()), wasBehind = this.behind;
-    this.changes.set(d.id, e); this.loaded.set(d.id, e.lastUsed);
-    await this.merge(s);
+    const now = Date.now(), e = indexEntry(d, now, now), wasBehind = this.behind;
+    this.changes.set(d.id, e); this.loaded.set(d.id, now); this.bad.delete(d.id);
+    const s = await this.readOrNull();             // unreadable: the index is left behind and written later
+    await this.merge(s, new Set([d.id]));
     if (s && !s.absent && wasBehind && !this.behind) { try { await this.reconcile(); } catch { /* compared again when the list opens */ } }
   },
   stash(d) {
@@ -1491,18 +1553,16 @@ const Designs = {
   async remove(id) {
     if (!this.ready()) { this.mem.delete(id); this.index = (this.index || []).filter(e => e.id !== id); return; }
     await Kit.store.del(DESIGN_COLL, id);
-    this.changes.set(id, null); this.loaded.delete(id);
+    this.changes.set(id, null); this.loaded.delete(id); this.bad.delete(id);
     await this.merge(await this.readOrNull());
   },
-  // a print counts as a use: lastUsed moves to now, merged into the stored index like a save
+  // a print counts as a use: lastUsed moves to now, merged into the stored index like a save. Its saved time is carried
+  // as it was, so a print is never taken for a change on another device.
   async touch(id) {
     if (!this.ready()) return;
     const s = await this.readOrNull(), e = (s && s.stored.find(x => x.id === id)) || (this.index || []).find(x => x.id === id);
     if (!e) return;
-    const t = { id: e.id, name: e.name, dpi: e.dpi, W: e.W, H: e.H, presetId: e.presetId, lastUsed: Date.now() };
-    // a design changed on another device since it was loaded stays so, and a later save still asks
-    if (this.loaded.has(id) && !(s && editConflict(s.stored, id, this.loaded.get(id)))) this.loaded.set(id, t.lastUsed);
-    this.changes.set(id, t);
+    this.changes.set(id, { id: e.id, name: e.name, dpi: e.dpi, W: e.W, H: e.H, presetId: e.presetId, lastUsed: Date.now(), saved: e.saved || 0 });
     await this.merge(s);
   }
 };
@@ -1533,12 +1593,13 @@ document.addEventListener('click', e => {
 });
 
 // One save at a time, with the other index work. Resolves true when the design is stored (or nothing needed storing).
-function saveDesign(o) { return serial(() => doSave(!!(o && o.explicit))); }
+// o.explicit: Save itself. o.print: the save before a print, which never asks a question in front of the job.
+function saveDesign(o) { return serial(() => doSave(!!(o && o.explicit), !!(o && o.print))); }
 function askConflict(d) {
   if (confirm('This design was changed on another device. Save anyway?\n\nOK saves over those changes. Cancel offers to save yours as a copy.')) return 'over';
   return confirm(`Save your changes as a new design, “${d.name} (copy)”?`) ? 'copy' : '';
 }
-async function doSave(explicit) {
+async function doSave(explicit, print) {
   const d = App.design;
   if (!d) return true;
   if (!saveWanted(explicit, App.dirty, App.onBridge)) return true;   // an unedited design is written only by Save
@@ -1555,14 +1616,19 @@ async function doSave(explicit) {
   const bytes = utf8Len(JSON.stringify(d));
   if (bytes > DESIGN_ITEM_MAX) { Kit.notice('designsave', esc(tooLargeSentence(bytes)) + dismissLink('designsave')); return false; }
   const was = d.id;
-  try { await Designs.save(d, askConflict); }
+  // before a print a design changed on another device is not saved over and no question is asked: what is on screen
+  // is printed and stays unsaved
+  try { await Designs.save(d, print ? () => '' : askConflict); }
   catch (e) {
+    if (print && e && e.conflict) {
+      Kit.notice('designsave', esc(`“${d.name}” was changed on another device, so it was not saved here, and the label is printed as shown.`) + dismissLink('designsave'));
+      return false;
+    }
     Kit.notice('designsave', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.') + ' The design is kept in this page. <button class="btn-link try-save">Try again</button>');
     return false;
   }
   Kit.notice('designsave', '');
-  if (d.id !== was) moveRows(was, d.id);              // saved as a copy
-  else if (rowMap.has(d.id)) saveRows();             // its rows are kept now that it is stored
+  rowsStored(was, d.id);                             // its rows are kept now that it is stored, under its new id for a copy
   if (App.design === d) {
     App.onBridge = true; if (App.rev === rev) App.dirty = false; updateUnsaved();
     if (d.id !== was) { renderDesignSelect(); $('#designMenuName').textContent = d.name; Editor.refreshLabelTab(); }
@@ -1570,7 +1636,7 @@ async function doSave(explicit) {
   return true;
 }
 // Before a print: unsaved changes are written first; an unedited design is not. Resolves true when it was written.
-const beforePrint = () => (App.dirty ? saveDesign() : Promise.resolve(false));
+const beforePrint = () => (App.dirty ? saveDesign({ print: true }) : Promise.resolve(false));
 
 async function showDesign(d, { onBridge, dirty, exported = false }) {
   App.design = d; App.onBridge = onBridge; App.dirty = dirty; App.rev = 0; App.exported = exported; App.activeRow = 0;
@@ -1595,10 +1661,11 @@ async function openById(id) {
   catch (e) { Kit.notice('designs', esc(e.message) + dismissLink('designs')); renderDesignSelect(); return; }
   await showDesign(d, { onBridge: Designs.ready(), dirty: false, exported: !Designs.ready() && memExported(id) });
 }
-// a design made here (new, copy, from a file): not stored until it is changed or saved
-async function openNew(d) {
+// A design made here. A copy or a design from a file is unsaved work from the start (dirty), stored by the same
+// triggers as any change; an untouched new design is not stored until it is changed or saved.
+async function openNew(d, dirty = false) {
   if (!(await leaveCurrent())) return;
-  await showDesign(d, { onBridge: false, dirty: false });
+  await showDesign(d, { onBridge: false, dirty });
 }
 const newDesignId = () => makeDesignId(Designs.ids().concat(App.design ? [App.design.id] : []));
 // The design chosen by pickFirst() for the loaded stock and the reading, else the starter (which is not stored). When the
@@ -1616,7 +1683,7 @@ async function openFirst() {
   return showDesign(starterDesign(pr), { onBridge: false, dirty: false });
 }
 async function deleteDesign(id) {
-  const e = Designs.entries().find(x => x.id === id);
+  const e = Designs.bad.has(id) ? null : Designs.entries().find(x => x.id === id);
   if (!confirm(`Delete “${e ? e.name : 'this design'}”${Designs.ready() ? ' from the bridge' : ''}? A downloaded file is not affected.`)) return;
   try { await serial(() => Designs.remove(id)); }       // after any save of it that is still running
   catch (err) { Kit.notice('designs', 'Not deleted: ' + esc(err && err.message ? err.message : 'the bridge refused.') + dismissLink('designs')); return; }
@@ -1655,7 +1722,7 @@ $('#openFile').addEventListener('change', async e => {
   if (!r.ok) { refuse(r.why); return; }
   Kit.notice('designfile', '');
   r.design.id = newDesignId();
-  await openNew(r.design);
+  await openNew(r.design, true);
 });
 
 // ---------- the design list ----------
@@ -1671,14 +1738,19 @@ async function openListView() {
   } catch (e) { $('#dlUsage').textContent = 'The list could not be checked: ' + (e && e.message ? e.message : 'the bridge did not answer.'); }
   drawListView();
 }
+// A stored body the page cannot read is listed as "Unreadable design" with its id and size, and can only be deleted.
+const unreadableRow = (id, size) => `<tr data-id="${esc(id)}"><td class="dl-name">Unreadable design <span class="muted">${esc(id)}</span></td>
+      <td></td><td class="num">${size == null ? '' : kbText(size)}</td><td></td>
+      <td class="dl-act"><button class="btn" data-act="delete">Delete</button></td></tr>`;
 function drawListView() {
-  const rows = Designs.entries();
-  $('#dlRows').innerHTML = rows.length ? rows.map(e => {
+  const rows = Designs.entries(), bad = Designs.unreadable();
+  $('#dlRows').innerHTML = rows.length || bad.length ? rows.map(e => {
+    if (Designs.bad.has(e.id)) return unreadableRow(e.id, Designs.bad.get(e.id));
     const cur = App.design && App.design.id === e.id, when = e.lastUsed ? new Date(e.lastUsed).toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
     return `<tr data-id="${esc(e.id)}"><td class="dl-name">${esc(e.name)}${cur ? ' <span class="muted">· open</span>' : ''}</td>
       <td class="num">${+e.dpi} dpi</td><td class="num">${mmText(dotsToMm(e.W, e.dpi))} × ${mmText(dotsToMm(e.H, e.dpi))} mm</td><td class="muted">${esc(when)}</td>
       <td class="dl-act"><button class="btn" data-act="open"${cur ? ' disabled' : ''}>Open</button> <button class="btn" data-act="delete">Delete</button></td></tr>`;
-  }).join('') : '<tr><td class="muted">No designs yet.</td></tr>';
+  }).join('') + bad.map(b => unreadableRow(b.id, b.size)).join('') : '<tr><td class="muted">No designs yet.</td></tr>';
 }
 $('#designList').addEventListener('click', e => {
   const b = e.target.closest('button'), box = $('#designList');
@@ -1721,30 +1793,56 @@ $('#printerChip').addEventListener('click', () => {
 
 /* ---------------- Print view ---------------- */
 // ---------- print rows (page-designer/rows on the bridge) ----------
-// The values and quantities typed in Print, per design, kept between visits by the same rules as the page settings:
-// read after the kit is up, nothing saved until that read succeeded (a failed read is never written over), saved
-// PREF_SAVE_MS after the last change, and only for designs stored on the bridge. cleanRows() and rowsItem() hold the limits.
+// The values and quantities typed in Print, per design, kept between visits: read after the kit is up, and nothing
+// written until that read succeeded. A write is read-modify-write, like the index: PREF_SAVE_MS after the last change
+// the item is read again, this page's changes are merged into it by design id (mergeRows()) and it is written, so rows
+// another tab or device stored are kept; when that read fails nothing is written and the changes wait. Only rows of
+// designs stored on the bridge are sent, and rows go only for a design this page deleted, or when the item is over
+// ROWS_ITEM_MAX (rowsItem() drops the least recently used). cleanRows() and rowsItem() hold the limits.
 const ROWS_ITEM = 'rows';
 const rowMap = new Map();      // design id -> { rows, used }
-let rowsLoaded = false, rowsLoading = false, rowsTimer = null;
+const rowChanges = new Map();  // design id -> { rows, used }, or null for a deleted design: not yet written
+let rowsLoaded = false, rowsLoading = false, rowsTimer = null, rowsFlushing = false, rowsAgain = false;
 function getRows() {
   const r = App.design && rowMap.get(App.design.id);
   return r && r.rows.length ? r.rows : [{ v: {}, q: 1 }];
 }
-function setRows(rows) { if (!App.design) return; rowMap.set(App.design.id, { rows: cleanRowList(rows), used: Date.now() }); saveRows(); }
-function forgetRows(id) { if (rowMap.delete(id)) saveRows(); }
-function moveRows(from, to) { const r = rowMap.get(from); if (r) { rowMap.delete(from); rowMap.set(to, r); saveRows(); } }
+function setRows(rows) {
+  if (!App.design) return;
+  const e = { rows: cleanRowList(rows), used: Date.now() };
+  rowMap.set(App.design.id, e);
+  if (App.onBridge && Designs.ready()) { rowChanges.set(App.design.id, e); saveRows(); }   // an unsaved design's rows wait
+}
+function forgetRows(id) { rowMap.delete(id); rowChanges.set(id, null); saveRows(); }
+// A design has just been stored, as `id` (was: its id before, different for a copy): its rows are sent. The rows stored
+// under the old id belong to the design still stored there and are left alone.
+function rowsStored(was, id) {
+  const r = rowMap.get(was);
+  if (!r) return;
+  if (was !== id) { rowMap.delete(was); rowMap.set(id, r); }
+  rowChanges.set(id, r); saveRows();
+}
 function saveRows() {
-  if (!rowsLoaded || Kit.state.store !== 'ready') return;
+  if (!rowsLoaded || Kit.state.store !== 'ready' || !rowChanges.size) return;
   if (rowsTimer) clearTimeout(rowsTimer);
   rowsTimer = setTimeout(flushRows, PREF_SAVE_MS);
 }
-function flushRows() {
+async function flushRows() {
   rowsTimer = null;
-  if (!rowsLoaded || Kit.state.store !== 'ready') return;
-  const stored = new Set(Designs.ids());
-  Kit.store.put(PREF_COLL, ROWS_ITEM, rowsItem(new Map([...rowMap].filter(([id]) => stored.has(id))))).then(() => Kit.notice('rowsave', ''),
-    e => Kit.notice('rowsave', 'Print rows not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')));
+  if (!rowsLoaded || Kit.state.store !== 'ready' || !rowChanges.size) return;
+  if (rowsFlushing) { rowsAgain = true; return; }      // one write at a time; the next follows it
+  rowsFlushing = true;
+  const sent = new Map(rowChanges);
+  try {
+    const stored = cleanRows(await Kit.store.get(PREF_COLL, ROWS_ITEM));
+    await Kit.store.put(PREF_COLL, ROWS_ITEM, rowsItem(mergeRows(stored, sent)));
+    for (const [id, e] of sent) if (rowChanges.get(id) === e) rowChanges.delete(id);
+    Kit.notice('rowsave', '');
+  } catch (e) {
+    Kit.notice('rowsave', 'Print rows not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.') + ' They are tried again with the next change.');
+  }
+  rowsFlushing = false;
+  if (rowsAgain) { rowsAgain = false; saveRows(); }
 }
 function loadRows() {
   if (rowsLoaded || rowsLoading || Kit.state.store !== 'ready') return Promise.resolve();
@@ -2788,9 +2886,7 @@ Object.assign(Editor, {
         if (b.dataset.seg === 'isVar') {
           el.isVar = v === 'true';
           if (el.isVar && (!el.varName || el.varName === 'VALUE' && designVars(this.d).some(x => x.name === 'VALUE'))) {
-            const base = (el.name || 'FIELD').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'FIELD';
-            const used = new Set(designVars(this.d).map(x => x.name)); let n = base, i = 2; while (used.has(n)) n = `${base}_${i++}`;
-            el.varName = n; el.varLabel = el.varLabel && el.varLabel !== 'Value' ? el.varLabel : el.name; if (!el.sample) el.sample = el.text || '';
+            el.varName = autoVarName(el.name || 'FIELD', new Set(designVars(this.d).map(x => x.name))); el.varLabel = el.varLabel && el.varLabel !== 'Value' ? el.varLabel : el.name; if (!el.sample) el.sample = el.text || '';
           }
         }
         if (b.dataset.seg === 'lineDir') {
@@ -2832,7 +2928,13 @@ Object.assign(Editor, {
   wireLabelTab() {
     const relayout = () => { this.layout(); this.syncSel(); this.commit({ fromPanel: true }); this.refreshLabelTab(); };
     // the size is typed in mm and kept in dots, from the true pitch; an unchanged side keeps its dots
-    const setSize = (w, l) => { const st = this.d.stock; if (w) st.W = clampDots(mmToDots(w, st.dpi)); if (l) st.H = clampDots(mmToDots(l, st.dpi)); const m = Stocks.match(st.W, st.H, st.dpi); st.presetId = m ? m.id : null; relayout(); };
+    // a side over DESIGN_DOTS_MAX is refused with a sentence, and nothing changes
+    const setSize = (w, l) => {
+      const st = this.d.stock, W = w ? mmToDots(w, st.dpi) : st.W, H = l ? mmToDots(l, st.dpi) : st.H;
+      if (W > DESIGN_DOTS_MAX || H > DESIGN_DOTS_MAX) { Kit.notice('labelsize', esc(labelLimitSentence(st.dpi)) + dismissLink('labelsize')); this.refreshLabelTab(); return; }
+      Kit.notice('labelsize', '');
+      st.W = Math.max(1, W); st.H = Math.max(1, H); const m = Stocks.match(st.W, st.H, st.dpi); st.presetId = m ? m.id : null; relayout();
+    };
     $('#stockPreset').addEventListener('change', e => {
       const p = Stocks.get(e.target.value);
       if (!p) { this.d.stock.presetId = null; this.commit({ fromPanel: true }); this.refreshLabelTab(); return; }
@@ -2860,6 +2962,9 @@ Object.assign(Editor, {
     });
     $('#dpi').addEventListener('change', e => {
       const nd = +e.target.value, k = trueDpmm(nd) / trueDpmm(this.d.stock.dpi), st = this.d.stock;
+      if (Math.round(st.W * k) > DESIGN_DOTS_MAX || Math.round(st.H * k) > DESIGN_DOTS_MAX) {   // too large at the other pitch: refused
+        Kit.notice('labelsize', esc(labelLimitSentence(nd)) + dismissLink('labelsize')); e.target.value = String(st.dpi); return;
+      }
       st.W = clampDots(st.W * k); st.H = clampDots(st.H * k);          // the same millimetres at the other pitch
       this.d.elements.forEach(el => ['x', 'y', 'w', 'h'].forEach(p => el[p] = Math.max(p === 'w' || p === 'h' ? 1 : -ELEMENT_DOTS_MAX, clampEl(Math.round(el[p] * k)))));
       this.d.stock.dpi = nd; relayout();
@@ -2897,7 +3002,7 @@ Object.assign(Editor, {
     if (m === 'dup') {
       const name = prompt('Name for the copy:', d.name + ' copy'); if (!name) return;
       const nd = clone(d); nd.id = newDesignId(); nd.name = name.trim();
-      await openNew(nd);
+      await openNew(nd, true);
     }
     if (m === 'rename') { const name = prompt('Rename design:', d.name); if (!name) return; d.name = name.trim(); this.commit({ fromPanel: true }); this.refreshLabelTab(); }
     if (m === 'recent' && id !== d.id) await openById(id);
@@ -3051,6 +3156,7 @@ async function shrinkImage(el) {
   ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, t.w, t.h);
   const src = encodeCanvas(c);
+  if (src.length >= el.src.length) return;          // the smaller copy is not smaller in bytes: the original is kept
   await getImage(src);
   el.src = src; el.natW = t.w; el.natH = t.h;
 }

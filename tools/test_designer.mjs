@@ -16,8 +16,8 @@ assert.ok(dblock, 'designer.html has no designs:begin ... designs:end block');
 const ctx = vm.createContext({});
 const D = vm.runInContext("'use strict';\n" + dblock[1] + `\n({ IMG_SS, DESIGN_ITEM_MAX, NOT_A_DESIGN, nominalDpmm, trueDpmm, dotsToMm, mmToDots, nominalDots, labelDots, designMm,
   designIdOk, makeDesignId, newStock, normaliseDesign, cleanDesign, designFile, parseDesignFile, indexEntry, cleanIndex, indexMismatch,
-  applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem,
-  ROWS_MAX, ROWS_DESIGNS_MAX, ROW_VALUE_MAX, ROW_QTY_MAX,
+  applyIndexChanges, rebuildIndex, editConflict, saveWanted, pickFirst, cleanRowList, cleanRows, rowsItem, mergeRows, planIndexWrite,
+  listedIds, autoVarName, labelLimitSentence, ROWS_MAX, ROWS_DESIGNS_MAX, ROWS_ITEM_MAX, ROW_VALUE_MAX, ROW_QTY_MAX, DESIGN_DOTS_MAX,
   utf8Len, tooLargeSentence, imageBox, imageTarget, cleanPrefs, fitCheck, mmPair, FIT_TOL_MM,
   DESIGN_ELEMENTS_MAX, ELEMENT_DOTS_MAX, NAME_MAX });`, ctx);
 const CtxObject = vm.runInContext('Object', ctx);
@@ -303,8 +303,12 @@ test('the index: cleaning, comparing with the listing, rebuilding', () => {
   same(m, { same: false, missing: ['c'], gone: ['a'] });
   assert.equal(D.indexMismatch(['b', 'a'], [e('a'), e('b')]).same, true);
   // the entry of a design, with the stock preset it was drawn for
-  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300, presetId: 'tag' } }, 7), { id: 'x', name: 'N', dpi: 300, W: 10, H: 20, presetId: 'tag', lastUsed: 7 });
+  same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300, presetId: 'tag' } }, 7, 6), { id: 'x', name: 'N', dpi: 300, W: 10, H: 20, presetId: 'tag', lastUsed: 7, saved: 6 });
   same(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300 } }, 7).presetId, null);
+  // saved is the time the body was last written; an entry made without one has 0
+  assert.equal(D.indexEntry({ id: 'x', name: 'N', stock: { W: 10, H: 20, dpi: 300 } }, 7).saved, 0);
+  // a stored entry: saved kept when it is a number of 0 or more, else 0 (an old index has none)
+  same(D.cleanIndex([e('a', { saved: 4 }), e('b', { saved: -1 }), e('c', { saved: '9' }), e('d')]).map(x => x.saved), [4, 0, 0, 0]);
 });
 
 test('which design opens first', () => {
@@ -338,15 +342,26 @@ test('which design opens first', () => {
 });
 
 test('the index: this page\'s changes merged into the stored one by id', () => {
-  const e = (id, lastUsed, more = {}) => ({ id, name: id, dpi: 203, W: 100, H: 100, presetId: null, lastUsed, ...more });
+  const e = (id, lastUsed, more = {}) => ({ id, name: id, dpi: 203, W: 100, H: 100, presetId: null, lastUsed, saved: 0, ...more });
   // another tab stored b; this page saved a: both are kept
   same(D.applyIndexChanges([e('b', 5)], new Map([['a', e('a', 9)]])).map(x => x.id), ['b', 'a']);
-  // the same id: the newer lastUsed wins, whichever side has it
-  same(D.applyIndexChanges([e('a', 5, { name: 'old' })], new Map([['a', e('a', 9, { name: 'new' })]]))[0].name, 'new');
-  same(D.applyIndexChanges([e('a', 12, { name: 'theirs' })], new Map([['a', e('a', 9, { name: 'mine' })]]))[0].name, 'theirs');
+  // the same id: the name and size come from the entry saved later; lastUsed is the later of the two
+  same(D.applyIndexChanges([e('a', 5, { name: 'old', saved: 5 })], new Map([['a', e('a', 9, { name: 'new', saved: 9 })]])), [e('a', 9, { name: 'new', saved: 9 })]);
+  // saved elsewhere at 12, after this page's save at 9: theirs is the body, so their name stays
+  same(D.applyIndexChanges([e('a', 12, { name: 'theirs', saved: 12 })], new Map([['a', e('a', 9, { name: 'mine', saved: 9 })]])), [e('a', 12, { name: 'theirs', saved: 12 })]);
+  // a print here (lastUsed 20, saved carried as 3) over a stored entry saved at 3: the same body, lastUsed 20
+  same(D.applyIndexChanges([e('a', 4, { saved: 3 })], new Map([['a', e('a', 20, { saved: 3 })]])), [e('a', 20, { saved: 3 })]);
+  // a print here (saved 3) after a save elsewhere (saved 15, lastUsed 15): their body, lastUsed 20 from the print
+  same(D.applyIndexChanges([e('a', 15, { name: 'theirs', saved: 15 })], new Map([['a', e('a', 20, { name: 'mine', saved: 3 })]])), [e('a', 20, { name: 'theirs', saved: 15 })]);
+  // the body this page has just written wins outright, even over a clock running ahead elsewhere (saved 50 > 9)
+  same(D.applyIndexChanges([e('a', 50, { name: 'theirs', saved: 50 })], new Map([['a', e('a', 9, { name: 'mine', saved: 9 })]]), new Set(['a'])), [e('a', 50, { name: 'mine', saved: 9 })]);
+  // an old stored entry with no saved (cleanIndex gives 0) and this page's save at 9: this page's body
+  same(D.applyIndexChanges([e('a', 30, { name: 'old' })], new Map([['a', e('a', 9, { name: 'mine', saved: 9 })]]))[0].name, 'mine');
   // a deletion removes the entry and keeps the rest
   same(D.applyIndexChanges([e('a', 5), e('b', 6)], new Map([['a', null]])).map(x => x.id), ['b']);
   same(D.applyIndexChanges([], new Map([['a', null]])), []);
+  // a deletion wins even when the design is in `wins`
+  same(D.applyIndexChanges([e('a', 5)], new Map([['a', null]]), new Set(['a'])), []);
   // the stored array is not changed in place
   const st = [e('a', 1)]; D.applyIndexChanges(st, new Map([['a', null]])); assert.equal(st.length, 1);
 });
@@ -357,18 +372,25 @@ test('the index: rebuilt against the listing, keeping what is known', () => {
   // d's body was read and the page knew it at 42 (an index lost after a read): 42 is kept. f's body could not be read
   // but the page knows it: kept as it was. g is listed, unreadable and unknown: left out until a later rebuild.
   const found = new Map([['c', e('c', 0, { name: 'C body' })], ['d', e('d', 0, { name: 'D body' })]]);
-  const known = new Map([['d', e('d', 42)], ['f', e('f', 17, { name: 'F known' })]]);
-  const r = D.rebuildIndex([e('a', 3), e('b', 8)], ['b', 'c', 'd', 'f', 'g'], found, known);
+  const known = new Map([['d', e('d', 42, { saved: 40 })], ['f', e('f', 17, { name: 'F known', saved: 11 })]]);
+  const r = D.rebuildIndex([e('a', 3), e('b', 8, { saved: 7 })], ['b', 'c', 'd', 'f', 'g'], found, known);
   same(r.map(x => [x.id, x.name, x.lastUsed]), [['b', 'b', 8], ['c', 'C body', 0], ['d', 'D body', 42], ['f', 'F known', 17]]);
+  // saved is carried: b as it was (7), c new (0), d from what the page knew (40), f as known (11)
+  same(r.map(x => x.saved), [7, 0, 40, 11]);
 });
 
 test('a design changed on another device, and what a save writes', () => {
-  const st = [{ id: 'a', lastUsed: 100 }];
-  assert.equal(D.editConflict(st, 'a', 90), true);       // stored at 100, loaded at 90: changed since
+  // loaded is the saved time of the body this page loaded; only a later save elsewhere is a change
+  const st = [{ id: 'a', lastUsed: 100, saved: 100 }];
+  assert.equal(D.editConflict(st, 'a', 90), true);       // saved at 100, loaded as saved at 90: changed since
   assert.equal(D.editConflict(st, 'a', 100), false);
   assert.equal(D.editConflict(st, 'a', 120), false);
   assert.equal(D.editConflict(st, 'a', undefined), false); // made on this page: nothing to compare
   assert.equal(D.editConflict(st, 'b', 1), false);        // not stored
+  // a print elsewhere moves lastUsed only: saved 90 as loaded, lastUsed 300 is not a change
+  assert.equal(D.editConflict([{ id: 'a', lastUsed: 300, saved: 90 }], 'a', 90), false);
+  // an old entry with no saved time is 0, and loaded from it as 0: never a change against itself
+  assert.equal(D.editConflict(D.cleanIndex([{ id: 'a', name: 'a', dpi: 203, W: 8, H: 8, lastUsed: 300 }]), 'a', 0), false);
   // explicit Save writes anything not yet stored; the other triggers only unsaved changes
   assert.equal(D.saveWanted(true, false, false), true);   // Save on an unedited starter: written
   assert.equal(D.saveWanted(true, false, true), false);   // nothing to write
@@ -380,25 +402,38 @@ test('a design changed on another device, and what a save writes', () => {
 });
 
 test('print rows kept on the bridge are rebuilt from known keys, within their limits', () => {
-  assert.equal(D.ROWS_MAX, 100); assert.equal(D.ROWS_DESIGNS_MAX, 20); assert.equal(D.ROW_VALUE_MAX, 200); assert.equal(D.ROW_QTY_MAX, 9999);
+  assert.equal(D.ROWS_MAX, 200); assert.equal(D.ROWS_DESIGNS_MAX, 40); assert.equal(D.ROWS_ITEM_MAX, 48 * 1024);
+  assert.equal(D.ROW_VALUE_MAX, 200); assert.equal(D.ROW_QTY_MAX, 9999);
   // a row keeps text values for proper variable names and a whole quantity from 1 to 9999
   same(D.cleanRowList([{ v: { PRICE: '9.50', bad: 'x', 'A B': 'y', N: 5 }, q: 3, extra: 1 }, { v: [], q: 0 }, { q: 12.5 }, 'x', null, { v: {}, q: 10000 }]),
     [{ v: { PRICE: '9.50' }, q: 3 }, { v: {}, q: 1 }, { v: {}, q: 1 }, { v: {}, q: 1 }]);
   assert.equal(D.cleanRowList([{ v: { A: 'x'.repeat(500) }, q: 1 }])[0].v.A.length, 200);
-  assert.equal(D.cleanRowList(new Array(150).fill({ v: {}, q: 1 })).length, 100);
+  assert.equal(D.cleanRowList(new Array(250).fill({ v: {}, q: 1 })).length, 200);
   same(D.cleanRowList('nope'), []);
-  // the item: design ids checked, __proto__ ignored, the 20 most recently used kept
+  // the item: design ids checked, __proto__ ignored, the 40 most recently used kept
   const raw = JSON.parse('{"__proto__": {"rows": [{"v": {"A": "x"}, "q": 1}], "used": 99}, "index": {"rows": [], "used": 1}, "d-a": {"rows": [{"v": {"A": "1"}, "q": 2}], "used": 5}}');
   const m = D.cleanRows(raw);
   same([...m.keys()], ['d-a']);
   same(m.get('d-a'), { rows: [{ v: { A: '1' }, q: 2 }], used: 5 });
-  const many = {}; for (let i = 0; i < 25; i++) many['d-' + i] = { rows: [], used: i };
-  same([...D.cleanRows(many).keys()].slice(0, 2), ['d-24', 'd-23']);
-  assert.equal(D.cleanRows(many).size, 20);
+  const many = {}; for (let i = 0; i < 45; i++) many['d-' + i] = { rows: [], used: i };
+  same([...D.cleanRows(many).keys()].slice(0, 2), ['d-44', 'd-43']);
+  assert.equal(D.cleanRows(many).size, 40);                              // d-44 down to d-5
   same(D.cleanRows(null).size, 0);
-  // stored item: an object keyed by design id, the least recently used dropped when it would not fit in 256 KB
+  // stored item: an object keyed by design id, the least recently used dropped when it would not fit in 48 KB.
+  // d-old: 100 rows of 50 values of 200 characters is over 1 MB on its own, so it goes; d-new (one row) stays.
   const big = new Map([['d-new', { rows: [{ v: { A: 'x'.repeat(200) }, q: 1 }], used: 2 }], ['d-old', { rows: new Array(100).fill({ v: Object.fromEntries(Array.from({ length: 50 }, (_, i) => ['V' + i, 'y'.repeat(200)])), q: 1 }), used: 1 }]]);
   same(Object.keys(D.rowsItem(big)), ['d-new']);
+  // 30 designs of one row each of 2000 characters (10 values of 200) is about 30 x 2.1 KB = 63 KB: over 48 KB, so the
+  // least recently used go until it fits; the most recent (used 29) is kept and the oldest (used 0) is not
+  const row2k = { v: Object.fromEntries(Array.from({ length: 10 }, (_, i) => ['V' + i, 'z'.repeat(200)])), q: 1 };
+  const thirty = new Map(Array.from({ length: 30 }, (_, i) => ['d-' + i, { rows: [row2k], used: i }]));
+  const item = D.rowsItem(thirty), keys = Object.keys(item);
+  assert.ok(D.utf8Len(JSON.stringify(item)) <= 48 * 1024);
+  assert.ok(keys.length >= 20 && keys.length < 30, String(keys.length));  // 48 KB / about 2.1 KB is 22 or 23
+  assert.ok(keys.includes('d-29') && !keys.includes('d-0'));
+  // the one left is cut row by row when it alone is too large: 200 rows of 2 KB is 400 KB, cut to fit
+  const one = D.rowsItem(new Map([['d-x', { rows: new Array(200).fill(row2k), used: 1 }]]));
+  assert.ok(D.utf8Len(JSON.stringify(one)) <= 48 * 1024 && one['d-x'].rows.length > 0 && one['d-x'].rows.length < 200);
   same(D.rowsItem(new Map([['d-a', { rows: [], used: 3 }]])), { 'd-a': { rows: [], used: 3 } });
 });
 
@@ -550,7 +585,7 @@ test('sanitiser: __proto__ in a file changes no prototype and adds nothing', () 
   assert.equal(({}).polluted, undefined);
   // the index and the stored settings are rebuilt the same way
   const idx = D.cleanIndex(JSON.parse('[{"id": "d-a", "name": "A", "dpi": 203, "W": 10, "H": 10, "lastUsed": 1, "__proto__": {"polluted": 1}, "x": 1}]'));
-  same(idx, [{ id: 'd-a', name: 'A', dpi: 203, W: 10, H: 10, presetId: null, lastUsed: 1 }]);
+  same(idx, [{ id: 'd-a', name: 'A', dpi: 203, W: 10, H: 10, presetId: null, lastUsed: 1, saved: 0 }]);
   assert.equal(idx[0].polluted, undefined);
   const prefs = D.cleanPrefs(JSON.parse('{"__proto__": {"grid": false}, "fit": {"__proto__": {"trim": false}}}'));
   assert.equal(prefs.grid, true); assert.equal(prefs.fit.trim, true);
@@ -629,4 +664,69 @@ test('sanitiser: ids and names are checked and cut', () => {
   // a variable name is made as the page makes one: capitals, digits and underscores
   assert.equal(D.normaliseDesign({ stock: { W: 100, H: 100 }, elements: [{ type: 'text', isVar: true, varName: 'a"b<' }] }).elements[0].varName, 'A_B');
   assert.equal(D.designIdOk('__proto__'), false); assert.equal(D.designIdOk('constructor'), false);
+});
+
+// ---------------- fix round 2: rows and index merged before they are written ----------------
+test('print rows: this page\'s changes merged into the stored item by design id', () => {
+  const r = (v, used) => ({ rows: [{ v: { A: v }, q: 1 }], used });
+  // stored: X (saved by another tab) and Y. This page changed Y and Z: X is kept, Y and Z are this page's
+  const stored = new Map([['d-x', r('x', 5)], ['d-y', r('old', 6)]]);
+  const out = D.mergeRows(stored, new Map([['d-y', r('new', 9)], ['d-z', r('z', 8)]]));
+  same([...out].map(([id, e]) => [id, e.rows[0].v.A]), [['d-x', 'x'], ['d-y', 'new'], ['d-z', 'z']]);
+  // a design this page deleted: its rows go, and only its rows
+  same([...D.mergeRows(stored, new Map([['d-y', null]])).keys()], ['d-x']);
+  // nothing changed here: the stored item as it was, even rows of designs this page has never seen
+  same([...D.mergeRows(stored, new Map()).keys()], ['d-x', 'd-y']);
+  // the stored Map is not changed in place
+  D.mergeRows(stored, new Map([['d-x', null]])); assert.equal(stored.size, 2);
+  // an empty stored item (none yet) and one change: just that design
+  same([...D.mergeRows(new Map(), new Map([['d-z', r('z', 8)]])).keys()], ['d-z']);
+});
+
+test('the index write: none without a stored index that was read', () => {
+  const e = (id, saved) => ({ id, name: id, dpi: 203, W: 100, H: 100, presetId: null, lastUsed: saved, saved });
+  const changes = new Map([['a', e('a', 9)]]);
+  // the read before the write failed: nothing is written, and the change waits
+  same(D.planIndexWrite(null, changes), { write: null, behind: true });
+  // read: the stored entries with this page's change merged in, written
+  same(D.planIndexWrite([e('b', 3)], changes), { write: [e('b', 3), e('a', 9)], behind: false });
+  // read, and empty: the change alone (an empty index is still a read index)
+  same(D.planIndexWrite([], changes), { write: [e('a', 9)], behind: false });
+});
+
+test('unreadable stored designs: listed by id once refused at that size, not read again', () => {
+  const items = [{ id: 'd-ok', size: 100 }, { id: 'd-bad', size: 50 }, { id: 'index', size: 9 }, { id: 'a b', size: 1 }];
+  // nothing refused yet: every design id is compared (index and bad names never)
+  same(D.listedIds(items, new Map(), []), ['d-ok', 'd-bad']);
+  // d-bad refused at 50 bytes and not in the index: left out of the comparison, so it is not "missing" again
+  same(D.listedIds(items, new Map([['d-bad', 50]]), []), ['d-ok']);
+  // the body has changed since (60 bytes): compared, and read, again
+  same(D.listedIds([{ id: 'd-bad', size: 60 }], new Map([['d-bad', 50]]), []), ['d-bad']);
+  // refused but it has an index entry: still listed, so its entry is not dropped as "gone"
+  same(D.listedIds(items, new Map([['d-bad', 50]]), ['d-bad']), ['d-ok', 'd-bad']);
+});
+
+test('label sizes over the limit are refused, not cut', () => {
+  assert.equal(D.DESIGN_DOTS_MAX, 12000);
+  // a file with no dots, 1500 mm at 300 dpi: nominal 1500 x 12 = 18000 dots, over 12000: refused
+  refused(JSON.stringify({ stock: { wMm: 1500, lMm: 27, dpi: 300 }, elements: [] }), /label side over 12000 dots/);
+  // 1000 mm at 300 dpi = 12000 dots: allowed; 1500 mm at 203 dpi = 12000: allowed
+  assert.equal(D.parseDesignFile(JSON.stringify({ stock: { wMm: 1000, lMm: 27, dpi: 300 }, elements: [] })).design.stock.W, 12000);
+  assert.equal(D.parseDesignFile(JSON.stringify({ stock: { wMm: 1500, lMm: 27, dpi: 203 }, elements: [] })).design.stock.W, 12000);
+  // the sentence for a typed size: 12000 / 8 = 1500 mm at 203 dpi; 12000 / 11.811 = 1016.0 mm at 300 dpi
+  assert.equal(D.labelLimitSentence(203), 'A label side can be at most 1500.0 mm at 203 dpi.');
+  assert.equal(D.labelLimitSentence(300), 'A label side can be at most 1016.0 mm at 300 dpi.');
+});
+
+test('a variable name made from an element name is a proper variable name', () => {
+  // 80 characters of name: cut to VAR_NAME_MAX (40)
+  assert.equal(D.autoVarName('Price per kilogram including GST and delivery to the store front door', new Set()),
+    'PRICE_PER_KILOGRAM_INCLUDING_GST_AND_DEL');
+  assert.equal(D.autoVarName('Price', new Set()), 'PRICE');
+  assert.equal(D.autoVarName('Price', new Set(['PRICE'])), 'PRICE_2');
+  assert.equal(D.autoVarName('Price', new Set(['PRICE', 'PRICE_2'])), 'PRICE_3');
+  assert.equal(D.autoVarName('<>', new Set()), 'FIELD');
+  // a 40-character name taken: the suffix still fits, the name is cut to make room (38 + "_2")
+  const long = 'A'.repeat(40);
+  assert.equal(D.autoVarName(long, new Set([long])), 'A'.repeat(38) + '_2');
 });
