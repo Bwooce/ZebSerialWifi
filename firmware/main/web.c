@@ -38,6 +38,7 @@ static const char *TAG = "web";
 #define AP_HOME "http://192.168.4.1/"
 #define STORE_CHUNK 1024   /* bytes moved between the socket and a store file at a time, from a heap buffer */
 #define STORE_API "/api/store/"
+#define STORE_PUT_MAX_MS 60000   /* an upload not finished by then is abandoned */
 /* The cached ^HH configuration is re-read when older than this */
 #define CFG_MAX_AGE_MS 60000
 /*
@@ -1298,15 +1299,19 @@ static void send_store_section(httpd_req_t *req)
     char state[96];
     size_t total = 0;
     size_t used = 0;
-    if (st == STORE_READY && store_usage(&total, &used)) {
-        snprintf(state, sizeof(state), "ready, %u KB free of %u KB", (unsigned)((total - used) / 1024),
-                 (unsigned)(total / 1024));
+    if (st == STORE_READY) {
+        if (store_usage(&total, &used)) {
+            snprintf(state, sizeof(state), "ready, %u KB free of %u KB", (unsigned)((total - used) / 1024),
+                     (unsigned)(total / 1024));
+        } else {
+            snprintf(state, sizeof(state), "ready");
+        }
     } else if (st == STORE_ABSENT) {
         snprintf(state, sizeof(state), "not present: flash the bridge once over USB");
     } else {
         snprintf(state, sizeof(state), "damaged");
     }
-    char buf[900];
+    char buf[256];
     snprintf(buf, sizeof(buf),
              "<fieldset id=store><legend>Label storage</legend>"
              "<p>Designs saved by the label pages are kept in the bridge. Storage is %s.</p>",
@@ -1994,10 +1999,15 @@ static esp_err_t store_unavailable(httpd_req_t *req)
 /* Split the request's path after /api/store/ into collection and id (empty for a collection). On false the 400 has been sent. */
 static bool store_target(httpd_req_t *req, char coll[STORE_NAME_MAX + 1], char id[STORE_ID_MAX + 1])
 {
+    /* an absolute-form request target (http://host/...) does not start with the prefix and gets 400 */
+    if (strncmp(req->uri, STORE_API, strlen(STORE_API)) != 0) {
+        store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
+        return false;
+    }
     const char *rest = req->uri + strlen(STORE_API);
     size_t n = strcspn(rest, "?");
     char path[STORE_NAME_MAX + STORE_ID_MAX + 4];
-    if (strncmp(req->uri, STORE_API, strlen(STORE_API)) != 0 || n >= sizeof(path)) {
+    if (n >= sizeof(path)) {
         store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
         return false;
     }
@@ -2033,12 +2043,15 @@ static esp_err_t store_list(httpd_req_t *req, const char *coll)
 {
     char dir[sizeof(STORE_MOUNT) + STORE_NAME_MAX + 2];
     snprintf(dir, sizeof(dir), STORE_MOUNT "/%.*s", STORE_NAME_MAX, coll);
+    DIR *d = opendir(dir);   /* a collection nobody has written to has no directory: it lists as empty */
+    if (d == NULL && errno != ENOENT) {
+        return store_reply(req, "500 Internal Server Error", "The collection could not be read.\n");
+    }
     httpd_resp_set_type(req, "application/json");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     if (httpd_resp_send_chunk(req, "{\"items\":[", HTTPD_RESP_USE_STRLEN) != ESP_OK) {
         return ESP_FAIL;
     }
-    DIR *d = opendir(dir);   /* a collection nobody has written to has no directory: it lists as empty */
     bool first = true;
     const size_t tmp_len = strlen(STORE_TMP_SUFFIX);
     while (d != NULL) {
@@ -2100,7 +2113,8 @@ static esp_err_t store_get(httpd_req_t *req)
     }
     FILE *f = fopen(path, "rb");
     if (f == NULL) {
-        return store_reply(req, "404 Not Found", "No such item.\n");
+        return errno == ENOENT ? store_reply(req, "404 Not Found", "No such item.\n")
+                               : store_reply(req, "500 Internal Server Error", "The item could not be read.\n");
     }
     char *buf = malloc(STORE_CHUNK);
     if (buf == NULL) {
@@ -2122,8 +2136,11 @@ static esp_err_t store_get(httpd_req_t *req)
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : ESP_FAIL;
 }
 
-/* Remove the temporary file and say why the upload failed. The body is not fully read, so the connection is dropped. */
-static esp_err_t store_put_fail(httpd_req_t *req, const char *tmp, int err_no)
+/*
+ * Remove the temporary file and say why the upload failed. With a healthy socket (healthy) the reply is followed by
+ * ESP_OK, so the server reads the rest of the body and the client sees the reply rather than a reset.
+ */
+static esp_err_t store_put_fail(httpd_req_t *req, const char *tmp, int err_no, bool healthy)
 {
     unlink(tmp);
     if (err_no == ENOSPC) {
@@ -2131,7 +2148,7 @@ static esp_err_t store_put_fail(httpd_req_t *req, const char *tmp, int err_no)
     } else {
         store_reply(req, "500 Internal Server Error", "The item could not be stored.\n");
     }
-    return ESP_FAIL;
+    return healthy ? ESP_OK : ESP_FAIL;
 }
 
 static esp_err_t store_put(httpd_req_t *req)
@@ -2145,9 +2162,10 @@ static esp_err_t store_put(httpd_req_t *req)
     if (!store_target(req, coll, id)) {
         return ESP_OK;
     }
+    int64_t t0 = esp_timer_get_time();
     char tmp[sizeof(STORE_MOUNT) + STORE_NAME_MAX + STORE_ID_MAX + sizeof(STORE_TMP_SUFFIX) + 4];
     char path[sizeof(tmp)];
-    if (id[0] == '\0' || !store_path(tmp, sizeof(tmp), coll, id, true, true) ||
+    if (id[0] == '\0' || !store_path(tmp, sizeof(tmp), coll, id, true, false) ||
         !store_path(path, sizeof(path), coll, id, false, false)) {
         return store_reply(req, "400 Bad Request", "That is not a valid label storage name.\n");
     }
@@ -2155,12 +2173,15 @@ static esp_err_t store_put(httpd_req_t *req)
     size_t used = 0;
     store_usage(&total, &used);
     if (req->content_len > STORE_ITEM_MAX) {
+        httpd_resp_set_hdr(req, "Connection", "close");
         store_reply(req, "413 Content Too Large", "That item is too large for label storage.\n");
         return ESP_FAIL;
     }
     if (req->content_len > (total > used ? total - used : 0)) {
-        store_reply(req, "507 Insufficient Storage", "Label storage is full.\n");
-        return ESP_FAIL;
+        return store_reply(req, "507 Insufficient Storage", "Label storage is full.\n");   /* the server reads the rest */
+    }
+    if (!store_path(tmp, sizeof(tmp), coll, id, true, true)) {
+        return store_put_fail(req, tmp, errno, true);
     }
     char *buf = malloc(STORE_CHUNK);
     if (buf == NULL) {
@@ -2170,11 +2191,18 @@ static esp_err_t store_put(httpd_req_t *req)
     if (f == NULL) {
         int e = errno;
         free(buf);
-        return store_put_fail(req, tmp, e);
+        return store_put_fail(req, tmp, e, true);
     }
     size_t left = req->content_len;
     int timeouts = 0;
     while (left > 0) {
+        if (esp_timer_get_time() - t0 > (int64_t)STORE_PUT_MAX_MS * 1000) {
+            fclose(f);
+            free(buf);
+            unlink(tmp);
+            store_reply(req, "408 Request Timeout", "The upload took too long and was dropped.\n");
+            return ESP_FAIL;
+        }
         int r = httpd_req_recv(req, buf, left < STORE_CHUNK ? left : STORE_CHUNK);
         if (r == HTTPD_SOCK_ERR_TIMEOUT && ++timeouts < 3) {
             continue;
@@ -2182,23 +2210,23 @@ static esp_err_t store_put(httpd_req_t *req)
         if (r <= 0) {
             fclose(f);
             free(buf);
-            return store_put_fail(req, tmp, 0);
+            return store_put_fail(req, tmp, 0, false);
         }
         timeouts = 0;
         if (fwrite(buf, 1, (size_t)r, f) != (size_t)r) {
             int e = errno;
             fclose(f);
             free(buf);
-            return store_put_fail(req, tmp, e);
+            return store_put_fail(req, tmp, e, true);
         }
         left -= (size_t)r;
     }
     free(buf);
     if (fclose(f) != 0) {
-        return store_put_fail(req, tmp, errno);
+        return store_put_fail(req, tmp, errno, true);
     }
     if (rename(tmp, path) != 0) {   /* LittleFS replaces an existing item atomically */
-        return store_put_fail(req, tmp, errno);
+        return store_put_fail(req, tmp, errno, true);
     }
     httpd_resp_set_status(req, "204 No Content");
     return httpd_resp_send(req, NULL, 0);
