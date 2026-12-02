@@ -19,6 +19,7 @@
 #include "test_label.h"
 #include "zpl_units.h"
 #include "temp_alarm.h"
+#include "store_name.h"
 #include <stdlib.h>
 
 static int s_failures;
@@ -1107,6 +1108,33 @@ static void test_temp_alarm(void)
     CHECK(TEMP_ALARM_CLEAR_C < TEMP_ALARM_WARN_C);
 }
 
+static void test_store_names(void)
+{
+    CHECK(store_collection_ok("designs"));
+    CHECK(store_collection_ok("page-cable"));
+    CHECK(store_collection_ok("abcdefghijklmnop")); /* 16 */
+    CHECK(!store_collection_ok("abcdefghijklmnopq")); /* 17 */
+    CHECK(!store_collection_ok(""));
+    CHECK(!store_collection_ok("Designs"));
+    CHECK(!store_collection_ok("a.b"));
+    CHECK(store_id_ok("d-notsticky_2"));
+    CHECK(store_id_ok("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef")); /* 32 */
+    CHECK(!store_id_ok("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefg")); /* 33 */
+    CHECK(!store_id_ok(""));
+    CHECK(!store_id_ok(".."));
+    CHECK(!store_id_ok("a/b"));
+    CHECK(!store_id_ok("a.tmp"));
+    char c[STORE_NAME_MAX + 1], i[STORE_ID_MAX + 1];
+    CHECK(store_split_path("designs", c, i) && !strcmp(c, "designs") && !strcmp(i, ""));
+    CHECK(store_split_path("designs/d1", c, i) && !strcmp(c, "designs") && !strcmp(i, "d1"));
+    CHECK(!store_split_path("", c, i));
+    CHECK(!store_split_path("designs/", c, i));
+    CHECK(!store_split_path("designs/d1/x", c, i));
+    CHECK(!store_split_path("designs/..", c, i));
+    CHECK(!store_split_path("designs/%2e%2e", c, i));
+    CHECK(!store_split_path("../nvs", c, i));
+}
+
 int main(void)
 {
     test_units();
@@ -1148,6 +1176,7 @@ int main(void)
     test_hs_multi_digit_flags();
     test_json_escape();
     test_origin_matches_host();
+    test_store_names();
     printf("%d checks, %d failures\n", s_checks, s_failures);
     return s_failures ? 1 : 0;
 }
