@@ -1,0 +1,114 @@
+## ADDED Requirements
+
+### Requirement: Storage partition
+The bridge's flash SHALL hold a data partition named `storage` at 0x360000, 0xA0000 bytes long, ending at the end of
+the 4 MB flash. The label store SHALL be a LittleFS filesystem on it, mounted at `STORE_MOUNT` (`/store`).
+
+**Source**: `firmware/partitions.csv`; `firmware/main/store.c` `store_init()`, `STORE_MOUNT`, `STORE_PARTITION`
+
+#### Scenario: Partition present
+- **WHEN** the bridge boots on the new partition table
+- **THEN** it SHALL find `storage` and mount the store
+
+### Requirement: First format and mount failures
+The bridge SHALL format the store only when the NVS flag `STORE_FLAG_KEY` is absent, and SHALL set the flag once
+the freshly formatted store mounts. With the flag set, a failed mount MUST leave the partition untouched and the
+store unavailable. A missing partition or a failed mount SHALL be logged and MUST NOT restart the bridge.
+
+**Source**: `firmware/main/store.c` `store_init()`, `store_state()`, `STORE_FLAG_KEY`
+
+#### Scenario: First boot after the USB flash
+- **GIVEN** the partition holds old app image bytes and the flag is absent
+- **WHEN** the bridge boots
+- **THEN** it SHALL format the partition, mount it and set the flag
+
+#### Scenario: Damaged store
+- **GIVEN** the flag is set
+- **WHEN** the mount fails
+- **THEN** `store_state()` SHALL be `STORE_FAILED` and nothing SHALL be formatted
+
+#### Scenario: Old partition table
+- **WHEN** the firmware runs from a table with no `storage` partition
+- **THEN** `store_state()` SHALL be `STORE_ABSENT` and the bridge SHALL go on to start its other services
+
+### Requirement: Item names
+A store item SHALL be addressed by a collection and an id. A collection is 1 to `STORE_NAME_MAX` (16) characters
+from `a-z`, `0-9` and `-`. An id is 1 to `STORE_ID_MAX` (32) characters from `A-Z`, `a-z`, `0-9`, `_` and `-`. Any
+other name MUST be refused with 400 before the filesystem is touched.
+
+**Source**: `firmware/main/store_name.c` `store_collection_ok()`, `store_id_ok()`, `store_split_path()`; `firmware/main/store_name.h` `STORE_NAME_MAX`, `STORE_ID_MAX`
+
+#### Scenario: Path traversal
+- **WHEN** a client requests `GET /api/store/designs/..`
+- **THEN** the bridge SHALL reply 400
+
+#### Scenario: Longest id
+- **WHEN** a client stores an item with a 32-character id of letters
+- **THEN** the bridge SHALL accept it, and SHALL refuse a 33-character id
+
+### Requirement: Store API
+The bridge SHALL serve the store under `/api/store/`:
+`GET /api/store/<collection>` returns `{"items":[{"id":text,"size":n},...],"free":n,"total":n}`;
+`GET /api/store/<collection>/<id>` returns the item's bytes with `no-store`, or 404;
+`PUT /api/store/<collection>/<id>` makes the request body the item;
+`DELETE /api/store/<collection>/<id>` removes it. The server SHALL NOT interpret item contents.
+
+**Source**: `firmware/main/web.c` `store_get()`, `store_put()`, `store_delete()`
+
+#### Scenario: Round trip
+- **WHEN** a client PUTs 1000 bytes to `/api/store/designs/d1` and then GETs it
+- **THEN** it SHALL receive the same 1000 bytes
+
+#### Scenario: Empty collection
+- **WHEN** a client lists a collection that holds nothing
+- **THEN** `items` SHALL be an empty array
+
+### Requirement: Safe writes and limits
+A `PUT` SHALL be written in chunks to a temporary file and renamed over the item only when the whole body has
+arrived and been written, so a failed upload leaves the earlier item. A body longer than `STORE_ITEM_MAX` (256 KB)
+MUST get 413 without being read. A body that does not fit the free space MUST get 507. Temporary files SHALL NOT
+appear in listings and SHALL be removed at mount.
+
+**Source**: `firmware/main/web.c` `store_put()`; `firmware/main/store.c` `store_init()` (temporary file sweep), `STORE_ITEM_MAX`, `STORE_TMP_SUFFIX`
+
+#### Scenario: Upload cut off
+- **GIVEN** `designs/d1` holds version A
+- **WHEN** a PUT of version B loses its connection half way
+- **THEN** a later GET SHALL return version A
+
+#### Scenario: Store full
+- **WHEN** a PUT is larger than the free space
+- **THEN** the bridge SHALL reply 507 and the earlier item, if any, SHALL be unchanged
+
+### Requirement: Store guards
+Store routes SHALL pass the Host header guard. `PUT` and `DELETE` SHALL also pass the cross-site POST guard (see
+web-ui). Over the setup access point every store route SHALL redirect to the setup page.
+
+**Source**: `firmware/main/web.c` `store_get()`, `store_put()`, `store_delete()`, `host_allowed()`, `same_origin()`, `on_ap()`
+
+#### Scenario: Cross-site write
+- **WHEN** a page from another origin sends `PUT /api/store/designs/d1`
+- **THEN** the bridge SHALL reply 403 "cross-site request refused" and store nothing
+
+### Requirement: Store unavailable
+While `store_state()` is not `STORE_READY`, every store route SHALL reply 503 with a plain sentence that says label
+storage is not available, and nothing else on the bridge SHALL depend on the store.
+
+**Source**: `firmware/main/web.c` `store_unavailable()`
+
+#### Scenario: Printing without a store
+- **GIVEN** the store is absent
+- **WHEN** a client posts a job to `/pstprnt`
+- **THEN** the job SHALL print as usual
+
+### Requirement: Erase label storage
+`POST /store_erase` SHALL format the store, mount it and set the flag, then redirect to the Bridge page. It SHALL
+pass the cross-site POST guard. The Bridge page SHALL show the store's state and free space, and SHALL offer the
+erase button with a warning that every saved design is lost.
+
+**Source**: `firmware/main/web.c` `store_erase_post()`, `send_store_section()`; `firmware/main/store.c` `store_erase()`
+
+#### Scenario: Recovering a damaged store
+- **GIVEN** the store state is `STORE_FAILED`
+- **WHEN** the user presses "Erase label storage"
+- **THEN** the store SHALL become `STORE_READY` and empty
