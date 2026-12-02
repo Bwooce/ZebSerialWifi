@@ -321,10 +321,10 @@ replies are not passed back. 503 means the printer was busy for 15 s (another jo
 or settings), and 504 means the printer stopped taking data for 30 s (paper or ribbon out, head open) and the rest
 of the job was dropped.
 
-`tools/cable-labels.html` is such a page: flag labels for cables on 60 x 20 mm stock, the same text on both ends with a
-blank middle that wraps round the cable. Open it in a browser and type one cable per row. On a Mac the browser must be
-allowed Local Network access (macOS asks the first time; otherwise System Settings, Privacy & Security, Local Network),
-or every print fails with "Couldn't reach".
+The cable flag page is on the bridge, under Labels (`/labels/cable`): flag labels for cables on 60 x 20 mm stock, the
+same text on both ends with a blank middle that wraps round the cable. Open it from the Labels menu and type one cable
+per row. There is no file to open and no address to type. Its settings and rows are kept on the bridge, in the label
+store.
 
 ## Remote log
 

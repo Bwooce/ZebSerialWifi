@@ -216,7 +216,6 @@ details.settings[open] summary svg { transform: rotate(90deg); }
   .brand span { display: none; }
   .appbar { gap: 10px; padding: 0 10px; }
   .mode-switch button { padding: 0 10px; }
-  .printer-chip .addr { display: none; }
   table.rows td.qty { width: 72px; }
 }
 
@@ -425,7 +424,6 @@ td.valcell input.value { width: 100%; }
   <div class="brand"><h1>Cable Labels</h1><span>Zebra GX430t via ZebSerialWifi · 60 × 20 mm flag</span></div>
   <div class="appbar-right">
     <button class="printer-chip" id="printerChip" title="Printer settings">
-      <span class="dot" id="printerDot"></span><span class="addr" id="printerChipAddr"></span>
       <svg class="icon" style="width:14px;height:14px"><use href="#i-gear"/></svg>
     </button>
   </div>
@@ -459,16 +457,10 @@ td.valcell input.value { width: 100%; }
       <details class="settings" id="printerSettings">
         <summary><svg class="icon" style="width:12px;height:12px"><use href="#i-chev"/></svg>Printer</summary>
         <div class="settings-grid">
-          <div class="field full"><label for="ip">Address</label><input type="text" id="ip" data-k="ip" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
           <div class="field"><label for="wMm">Label width</label><div class="unit-input"><input type="number" id="wMm" data-k="wMm" step="0.5" min="20"><span>mm</span></div></div>
           <div class="field"><label for="lMm">Label length</label><div class="unit-input"><input type="number" id="lMm" data-k="lMm" step="0.5" min="8"><span>mm</span></div></div>
           <div class="full check"><input type="checkbox" id="rot" data-k="rot"><label for="rot">Rotate 180° (if labels come out upside down)</label></div>
-          <div class="full settings-note">300 dpi. Left–right position is the printer's Left Position, set on the bridge's Printer page; its test label measures it.</div>
-          <div class="full" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-            <button class="btn" id="testConn">Test connection</button>
-            <span class="muted" id="connResult" style="font-size:11.5px"></span>
-            <a href="#" id="openBridge" style="font-size:12px;margin-left:auto">Bridge web page ↗</a>
-          </div>
+          <div class="full settings-note">Left–right position is the printer's Left Position, set on the bridge's Printer page; its test label measures it.</div>
         </div>
       </details>
 
@@ -492,44 +484,55 @@ td.valcell input.value { width: 100%; }
   </div>
 </main>
 
+<script src="/labels/kit.js?v=@KIT_V@"></script>
 <script>
 'use strict';
 /* Cable flag labels for a Zebra GX430t behind a ZebSerialWifi bridge.
- * Each label is drawn on a canvas at the printer's 300 dpi, turned into a
- * 1-bit image and sent as ZPL (^GFA, ASCII-compressed) to the bridge's
- * /pstprnt, which answers with Access-Control-Allow-Origin: * so the result
- * can be shown. */
+ * Each label is drawn on a canvas at the printer's resolution (from the kit),
+ * turned into a 1-bit image and sent as ZPL (^GFA, ASCII-compressed) through
+ * the kit to the bridge's /pstprnt. */
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const store = {
-  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
-};
 
-// ---------- units: a 300 dpi head is 11.81 dots/mm (Zebra rounds it to 12 in its own mm figures) ----------
-const DPMM = 300 / 25.4;
+// ---------- units: dots per mm is the true pitch the kit reports; with no reading, a 300 dpi head (11.81) ----------
+const DPMM_FALLBACK = 300 / 25.4;
+const dpmm = () => Kit.dpmm() || DPMM_FALLBACK;
 /* The wrap zone goes once round the cable, plus a little so the two ends meet without pulling */
 const WRAP_SLACK_MM = 1;
 const wrapMm = () => Math.PI * S.cableMm + WRAP_SLACK_MM;
-const mm2d = mm => Math.round(mm * DPMM);
+const mm2d = mm => Math.round(mm * dpmm());
 
-const DEFAULTS = { ip: 'zebserial.local', wMm: 60, lMm: 20, cableMm: 3, edgeMm: 2.5, gapMm: 1, vMm: 1.5,
+const DEFAULTS = { wMm: 60, lMm: 20, cableMm: 3, edgeMm: 2.5, gapMm: 1, vMm: 1.5,
                    maxMm: 5, font: 'DIN Condensed', bold: true, marks: false, rot: false, same: true };
 const FONTS = ['DIN Condensed', 'Helvetica Neue', 'Arial', 'Arial Narrow', 'Avenir Next Condensed', 'DIN Alternate', 'Menlo', 'Verdana'];
-const S = Object.assign({}, DEFAULTS, store.get('cable.settings', {}));
-// settings saved before the diameter setting kept the wrap zone itself
-if (S.wrapMm && !store.get('cable.settings', {}).cableMm) S.cableMm = Math.round((S.wrapMm - WRAP_SLACK_MM) / Math.PI * 10) / 10;
-delete S.wrapMm;
-const saveSettings = () => store.set('cable.settings', S);
-/* The bridge's address; an empty field means the default */
-const addr = () => (S.ip || '').trim() || DEFAULTS.ip;
+const S = Object.assign({}, DEFAULTS);
 
-let rows = store.get('cable.rows', null);
-if (!Array.isArray(rows) || !rows.length) rows = [{ a: 'NAS → SW1 port 12', b: '', q: 1 }];
+/* Settings and rows are kept in the bridge's label store (collection page-cable), after the first load and only
+ * while the store is ready. A save is one-shot, 500 ms after the last change. */
+const COLL = 'page-cable', SAVE_MS = 500;
+let loaded = false, saveTimer = null, saveFailed = false;
+const canSave = () => loaded && Kit.state.store === 'ready';
+function saveNow() {
+  saveTimer = null;
+  if (!canSave()) return;
+  Promise.all([Kit.store.put(COLL, 'settings', S), Kit.store.put(COLL, 'rows', rows)]).then(() => {
+    if (saveFailed) { saveFailed = false; Kit.notice('save', ''); }
+  }, e => {
+    if (!saveFailed) { saveFailed = true; Kit.notice('save', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')); }
+  });
+}
+function scheduleSave() {
+  if (!canSave()) return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, SAVE_MS);
+}
+const saveSettings = scheduleSave;
+
+let rows = [{ a: 'NAS → SW1 port 12', b: '', q: 1 }];
 let active = 0;
-const saveRows = () => store.set('cable.rows', rows);
+const saveRows = scheduleSave;
 
 // ---------- layout ----------
 function geom() {
@@ -590,7 +593,7 @@ function render(row, maxEm) {
   for (let y = 0; y < g.H; y++) for (let x = 0; x < g.W; x++)
     if (px[(y * g.W + x) * 4] < 128) bits[y * BPR + (x >> 3)] |= 0x80 >> (x & 7);
   if (fit) ctx.font = fontFor(fit.em);
-  const capMm = fit ? ctx.measureText('H').actualBoundingBoxAscent / DPMM : 0;
+  const capMm = fit ? ctx.measureText('H').actualBoundingBoxAscent / dpmm() : 0;
   return { bits, W: g.W, H: g.H, BPR, g, lines, fits: !lines.length || !!fit, capMm, em: fit ? fit.em : 0 };
 }
 
@@ -746,7 +749,6 @@ $('#font').innerHTML = FONTS.map(f => `<option>${esc(f)}</option>`).join('');
 function syncSettings() {
   // the field being typed in keeps what was typed, even when empty
   $$('[data-k]').forEach(el => { if (el === document.activeElement) return; const v = S[el.dataset.k]; if (el.type === 'checkbox') el.checked = !!v; else el.value = v; });
-  $('#printerChipAddr').textContent = addr();
   $('#wrapNote').textContent = `Blank wrap zone ${wrapMm().toFixed(1)} mm: π × ${+S.cableMm} mm, plus ${WRAP_SLACK_MM} mm so the ends meet. That leaves ${((S.wMm - wrapMm()) / 2).toFixed(1)} mm at each end for text.`;
 }
 $$('[data-k]').forEach(el => el.addEventListener('input', () => {
@@ -762,19 +764,6 @@ $$('[data-k]').forEach(el => el.addEventListener('change', () => {
   S[el.dataset.k] = DEFAULTS[el.dataset.k]; el.value = S[el.dataset.k]; saveSettings(); syncSettings();
 }));
 $('#printerChip').addEventListener('click', () => { const d = $('#printerSettings'); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
-$('#openBridge').addEventListener('click', e => { e.preventDefault(); window.open(`http://${addr()}/printer`, '_blank'); });
-function setDot(state, title) { const d = $('#printerDot'); d.className = 'dot ' + (state || ''); d.title = title || ''; }
-$('#testConn').addEventListener('click', async () => {
-  const out = $('#connResult'); out.textContent = 'Checking…';
-  try {
-    await withTimeout(8000, sig => fetch(`http://${addr()}/`, { mode: 'no-cors', cache: 'no-store', signal: sig }));
-    out.textContent = 'The bridge answered.'; setDot('ok', `${addr()} answered`);
-  } catch { out.textContent = `No answer from ${addr()}.`; setDot('err', `No answer from ${addr()}`); }
-});
-async function withTimeout(ms, fn) {
-  const ac = new AbortController(), t = setTimeout(() => ac.abort(), ms);
-  try { return await fn(ac.signal); } finally { clearTimeout(t); }
-}
 
 // ---------- printing ----------
 function showStatus(kind, html) { const s = $('#status'); s.className = 'status ' + kind; s.innerHTML = html; }
@@ -788,23 +777,49 @@ $('#printBtn').addEventListener('click', async () => {
   if (bad.length) { showStatus('err', `<span class="dot err"></span><span>${bad.length} row${bad.length === 1 ? '' : 's'} won't fit the label (first: “${esc(bad[0].r.a || bad[0].r.b)}”). Shorten the text or use two lines.</span>`); return; }
   if (n > 50 && !confirm(`Print ${n} labels?`)) return;
   const zpl = rendered.map(x => labelZpl(x.out, x.r.q)).join('');
-  const where = esc(addr()), b = $('#printBtn'); b.disabled = true;
-  showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} (${(zpl.length / 1024).toFixed(1)} KB) to ${where}…</span>`);
-  try {
-    const res = await withTimeout(120000, sig => fetch(`http://${addr()}/pstprnt`, { method: 'POST', body: zpl, headers: { 'Content-Type': 'text/plain' }, signal: sig }));
-    const text = (await res.text()).trim();
+  const b = $('#printBtn'); b.disabled = true;
+  showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} (${(zpl.length / 1024).toFixed(1)} KB) to the bridge…</span>`);
+  const stock = Kit.loadedStock();
+  const res = await Kit.print(zpl, { settings: stock ? stock.settings : undefined });
+  const text = (res.text || '').trim();
+  if (res.ok) {
     const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
-    if (res.ok) { showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> at ${t}. ${esc(text)}</span>`); setDot('ok', `${addr()} took a job at ${t}`); }
-    else { showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text || res.status)}</span>`); setDot('err', text); }
-  } catch {
-    showStatus('err', `<span class="dot err"></span><span>Couldn't reach ${where}. Check the bridge is on and the address is right. On a Mac, the browser needs Local Network access: allow it if asked, or in System Settings, Privacy &amp; Security, Local Network.</span>`);
-    setDot('err', `Couldn't reach ${addr()}`); $('#printerSettings').open = true;
-  } finally { b.disabled = false; refresh(); }
+    showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> at ${t}. ${esc(text)}</span>`);
+  } else if (res.status) {
+    showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text || res.status)}</span>`);
+  } else if (res.status === 0 && text && !/^The bridge (could not be reached|did not answer in time)/.test(text)) {
+    showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text)}</span>`);
+  } else {
+    showStatus('err', `<span class="dot err"></span><span>Couldn't reach the bridge. Check it is switched on.</span>`);
+  }
+  b.disabled = false; refresh();
 });
 
+// ---------- start ----------
+function noteDpi() {
+  Kit.notice('dpi', Kit.dpmm() ? '' : "The printer's resolution is not known, so the page assumes 300 dpi.");
+}
+let lastDpmm = null;
+Kit.onChange(() => {
+  noteDpi();
+  const d = Kit.dpmm();
+  if (d !== lastDpmm) { lastDpmm = d; refresh(); }
+});
 syncSettings();
 renderRows();
 window.addEventListener('resize', refreshPreview);
+Kit.init({ slug: 'cable' }).then(() => Promise.all([
+  Kit.store.get(COLL, 'settings').catch(() => null),
+  Kit.store.get(COLL, 'rows').catch(() => null)
+])).then(([sv, rv]) => {
+  if (sv && typeof sv === 'object' && !Array.isArray(sv)) Object.assign(S, sv);
+  if (Array.isArray(rv) && rv.length) rows = rv.map(r => ({ a: String((r && r.a) || ''), b: String((r && r.b) || ''), q: Math.max(1, parseInt(r && r.q, 10) || 1) }));
+  active = 0;
+  loaded = true;
+  noteDpi();
+  syncSettings();
+  renderRows();
+});
 </script>
 </body>
 </html>

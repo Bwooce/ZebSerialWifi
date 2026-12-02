@@ -8,9 +8,8 @@ constraints and conventions that every spec and change follows. Read both before
 
 | Path | What |
 |---|---|
-| `firmware/` | ESP-IDF 6.1 project, target esp32c6. Sources in `firmware/main/`; the web pages and their JavaScript are C string literals in `web.c`. |
+| `firmware/` | ESP-IDF 6.1 project, target esp32c6. Sources in `firmware/main/`; the status and setup pages and their JavaScript are C string literals in `web.c`. The label pages (`cable.html`, `designer.html`) and their shared `kit.js` are files in `firmware/main/pages/`, gzipped into the image at build time. |
 | `firmware/test_host/` | Host unit tests for the pure parsers (no ESP-IDF needed). |
-| `tools/cable-labels.html` | Stand-alone page that prints cable flag labels through the bridge's `/pstprnt`. |
 | `tools/check_page_js.py` | Runs `node --check` on the page scripts in `web.c`, the inline scripts of `firmware/main/pages/*.html` and the `.js` files there (not `*.min.js`). |
 | `enclosure/` | OpenSCAD case model, `build.sh` (STLs, renders and gates), `controls.sh` (controls for the gates). See `enclosure/README.md`. |
 | `print/` | Bambu Studio CLI slicing for the case (Mac with Bambu Studio only). See `print/README.md`. |

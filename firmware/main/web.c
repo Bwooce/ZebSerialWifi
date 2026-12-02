@@ -2124,6 +2124,8 @@ static esp_err_t icon_get(httpd_req_t *req)
 /* Label pages and their script, gzipped at build time from firmware/main/pages/ (see CMakeLists.txt) */
 extern const uint8_t designer_html_gz_start[] asm("_binary_designer_html_gz_start");
 extern const uint8_t designer_html_gz_end[] asm("_binary_designer_html_gz_end");
+extern const uint8_t cable_html_gz_start[] asm("_binary_cable_html_gz_start");
+extern const uint8_t cable_html_gz_end[] asm("_binary_cable_html_gz_end");
 extern const uint8_t kit_js_gz_start[] asm("_binary_kit_js_gz_start");
 extern const uint8_t kit_js_gz_end[] asm("_binary_kit_js_gz_end");
 
@@ -2135,9 +2137,10 @@ typedef struct {
     bool is_html;
 } label_file_t;
 
-/* HTML names carry no extension. "cable" joins when its page is added. */
+/* HTML names carry no extension. */
 static const label_file_t s_label_files[] = {
     {"designer", designer_html_gz_start, designer_html_gz_end, "text/html", true},
+    {"cable", cable_html_gz_start, cable_html_gz_end, "text/html", true},
     {"kit.js", kit_js_gz_start, kit_js_gz_end, "application/javascript", false},
 };
 
