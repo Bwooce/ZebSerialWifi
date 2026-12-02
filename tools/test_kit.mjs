@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { createKit, settingsZpl, matchStock, makeStockId, storeNameOk, printBlock } = require('../firmware/main/pages/kit.js');
+const { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock } = require('../firmware/main/pages/kit.js');
 const eq = assert.equal;
 const none = { darkness: null, speed: null, method: null, tracking: null };
 
@@ -237,4 +237,72 @@ test('stock presets load before the first onChange callback', async () => {
 test('Kit.init twice returns the same promise', () => {
   const { kit } = rig(base());
   assert.equal(kit.init({ slug: 'cable' }), kit.init({ slug: 'cable' }));
+});
+
+test('Kit.print: kind says why a print did not go', async () => {
+  let r = rig(base({ 'POST /pstprnt': { status: 200, body: 'ok' }, 'POST /api/labels': { status: 200 } }));
+  await r.kit.init({ slug: 'cable' });
+  eq((await r.kit.print('^XA^XZ')).kind, 'sent');
+  r = rig(base({ 'POST /pstprnt': { status: 503, body: 'busy' } }));
+  await r.kit.init({ slug: 'cable' });
+  eq((await r.kit.print('^XA^XZ')).kind, 'refused');
+  r = rig(base({ 'GET /api/status': { status: 200, body: STATUS({ pause: true }) }, 'POST /pstprnt': { status: 200, body: 'ok' } }));
+  await r.kit.init({ slug: 'cable' });
+  const b = await r.kit.print('^XA^XZ');
+  eq(b.kind, 'blocked'); eq(b.status, 0); eq(b.ok, false);
+  r = rig(base({ 'POST /pstprnt': () => Promise.reject(new TypeError('Failed to fetch')) }));
+  await r.kit.init({ slug: 'cable' });
+  const u = await r.kit.print('^XA^XZ');
+  eq(u.kind, 'unreachable'); eq(u.status, 0);
+  const abort = Object.assign(new Error('x'), { name: 'AbortError' });
+  r = rig(base({ 'POST /pstprnt': () => Promise.reject(abort) }));
+  await r.kit.init({ slug: 'cable' });
+  eq((await r.kit.print('^XA^XZ')).kind, 'unreachable');
+});
+
+test('store: get tells nothing stored (null) from could not read (rejects with a sentence)', async () => {
+  const { kit } = rig(base({
+    'GET /api/store/designs/five': { status: 500, body: 'Label storage is damaged.' },
+    'GET /api/store/designs/net': () => Promise.reject(new TypeError('Failed to fetch')),
+  }));
+  await kit.refresh();
+  eq(await kit.store.get('stocks', 'all'), null);
+  await assert.rejects(kit.store.get('designs', 'five'), { message: 'Label storage is damaged.' });
+  await assert.rejects(kit.store.get('designs', 'net'), { message: 'The bridge could not be reached.' });
+});
+
+test('printBlock: a negative age is not fresh', () => {
+  eq(printBlock(hs({ head_up: true }, -1)), '');
+  assert.match(printBlock(hs({ head_up: true }, 0)), /open/);
+});
+
+test('settingsZpl: only plain decimal integers count', () => {
+  eq(settingsZpl({ ...none, darkness: '0x10' }), '');
+  eq(settingsZpl({ ...none, darkness: '1e1' }), '');
+  eq(settingsZpl({ ...none, darkness: '9.5' }), '');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: '9.5' }), '~SD10');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: '0x10' }), '~SD10');
+  eq(settingsZpl({ ...none, darkness: 10 }, { darkness: 9.5 }), '~SD10');
+  eq(settingsZpl({ ...none, speed: '04' }), '^XA^PR4^XZ');
+});
+
+test('stockChanged: a first reading with no preset compares lengths', () => {
+  eq(stockChanged({ id: null, len: 20 }, { id: 'new' }, 20), false);   // a preset saved for the labels already loaded
+  eq(stockChanged({ id: null, len: 20 }, null, 20.5), false);
+  eq(stockChanged({ id: null, len: 20 }, null, 23), true);
+  eq(stockChanged({ id: null, len: 20 }, { id: 'x' }, 23), true);
+  eq(stockChanged({ id: 'a', len: 20 }, { id: 'a' }, 20), false);
+  eq(stockChanged({ id: 'a', len: 20 }, { id: 'b' }, 40), true);
+  eq(stockChanged({ id: 'a', len: 20 }, null, 40), true);
+});
+
+test('the recheck does nothing extra when a refresh is in flight', async () => {
+  const { kit, calls, timers } = rig(base({ 'GET /api/labels': { status: 200, body: LABELS({ refreshing: true }) } }));
+  await kit.refresh();
+  const arm = timers.find((t) => t.ms === 3000);
+  const p = kit.refresh();                  // starts a run
+  eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 1);
+  await arm.f();                            // fires with that refresh in flight
+  await p;
+  eq(keys(calls).filter((k) => k === 'GET /api/labels').length, 2);   // that refresh only, no recheck request set
 });

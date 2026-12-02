@@ -16,10 +16,10 @@ const STOCK_ITEM = 'all';
 const STORE_ID_MAX = 32;          /* store_name.h */
 const STORE_NAME_MAX = 16;
 
-/* A number from a number or a numeric string (form fields); NaN for anything else. */
+/* A number from an integer or a plain decimal integer string (form fields); NaN for anything else ('9.5', '0x10', '1e1'). */
 function toNum(v) {
-  if (typeof v === 'number') return v;
-  if (typeof v === 'string' && v.trim() !== '') return Number(v);
+  if (typeof v === 'number') return Number.isInteger(v) ? v : NaN;
+  if (typeof v === 'string' && /^-?[0-9]+$/.test(v.trim())) return Number(v.trim());
   return NaN;
 }
 
@@ -87,12 +87,22 @@ function storeNameOk(coll, id) {
 }
 
 /*
+ * Has the loaded stock changed since the page's first reading? `work` is { id, len } from that reading, `cur` the
+ * preset matching now (or null), `len` the length now. A first reading that matched no preset is compared by length,
+ * so saving a preset for the labels already loaded is not a change.
+ */
+function stockChanged(work, cur, len) {
+  if (work.id === null) return Math.abs(len - work.len) > STOCK_MATCH_MM;
+  return (cur ? cur.id : null) !== work.id;
+}
+
+/*
  * The sentence for a printer known to be unable to print, or ''. Only a fresh printer state counts: head open,
  * labels out and paused. A printer not detected does not block; the bridge passes the job and answers for itself.
  */
 function printBlock(status) {
   const p = status && status.printer;
-  if (!p || !p.hs_valid || !p.hs || !(p.hs_age_ms <= KIT_STATUS_FRESH_MS)) return '';
+  if (!p || !p.hs_valid || !p.hs || !(p.hs_age_ms >= 0 && p.hs_age_ms <= KIT_STATUS_FRESH_MS)) return '';
   if (p.hs.head_up) return 'The printer head is open. Close it and try again.';
   if (p.hs.paper_out) return 'The printer is out of labels. Load a roll and try again.';
   if (p.hs.pause) return 'The printer is paused. Press its pause button to resume, then try again.';
@@ -186,15 +196,15 @@ function createKit(env) {
 
   /*
    * The loaded stock is the preset matching the reading. The page works with the one loaded at its first reading (or,
-   * with no matching preset, the first length). The notice shows when the loaded stock differs from that one (with no
-   * presets on either side: the length differs by more than STOCK_MATCH_MM) and `/` would not choose this page.
+   * with no matching preset, the first length). The notice shows when the loaded stock differs from that one (see
+   * stockChanged) and `/` would not choose this page.
    */
   function stockNotice() {
     const len = lengthMm();
     if (len === null) return;
     const cur = Kit.loadedStock();
     if (!work) work = { id: cur ? cur.id : null, len: len };
-    const changed = cur || work.id ? (cur ? cur.id : null) !== work.id : Math.abs(len - work.len) > STOCK_MATCH_MM;
+    const changed = stockChanged(work, cur, len);
     if (changed && st.home !== slug) {
       Kit.notice('stock', 'The labels in the printer have changed (now ' + len.toFixed(1) +
         ' mm long). <a href="/">Open the page for these labels</a>.');
@@ -281,8 +291,9 @@ function createKit(env) {
       if (st.refreshing && !again && !recheck) {
         recheck = env.setTimeout(function () {
           recheck = null;
-          const go = function () { return run(false, true); };
-          return inflight ? inflight.then(go) : go();
+          /* one request set at a time: a refresh in flight or queued re-arms this timer itself if the bridge still reads */
+          if (inflight || queuedForce) return;
+          return run(false, true);
         }, KIT_RECHECK_MS);
       }
     }, function (e) {
@@ -334,7 +345,7 @@ function createKit(env) {
   Kit.store = {
     get: function (coll, id) {
       return checked(coll, id, function () {
-        return kfetch(storeUrl(coll, id)).then(function (r) {
+        return kfetch(storeUrl(coll, id)).catch(function (e) { throw new Error(netText(e)); }).then(function (r) {
           if (r.status === 404) return null;
           if (!r.ok) throw storeFail(r);
           return parse(r.text);
@@ -401,14 +412,15 @@ function createKit(env) {
   Kit.settingsZpl = settingsZpl;
 
   /*
-   * Resolves { ok, status, text }; status 0 means nothing was sent or the bridge did not answer. A fresh printer
-   * state of head open, labels out or paused refuses the job unless o.force is set.
+   * Resolves { ok, status, text, kind }; status 0 means nothing was sent or the bridge did not answer. kind is
+   * 'sent' (2xx), 'refused' (the bridge answered with an error status), 'blocked' (not sent: a fresh printer state of
+   * head open, labels out or paused, unless o.force is set) or 'unreachable' (no answer, or the timeout).
    */
   Kit.print = function (zpl, o) {
     o = o || {};
     return Kit.refresh({}).then(function () {
       const why = o.force ? '' : printBlock(st.status);
-      if (why) return { ok: false, status: 0, text: why };
+      if (why) return { ok: false, status: 0, text: why, kind: 'blocked' };
       return kfetch('/pstprnt', { method: 'POST', body: settingsZpl(o.settings, o.override) + zpl }, KIT_PRINT_MS).then(
         function (r) {
           if (r.ok && slug) {
@@ -419,9 +431,9 @@ function createKit(env) {
               body: 'used=' + encodeURIComponent(slug)
             }).catch(function () {});
           }
-          return { ok: r.ok, status: r.status, text: r.text };
+          return { ok: r.ok, status: r.status, text: r.text, kind: r.ok ? 'sent' : 'refused' };
         },
-        function (e) { return { ok: false, status: 0, text: netText(e, true) }; });
+        function (e) { return { ok: false, status: 0, text: netText(e, true), kind: 'unreachable' }; });
     });
   };
 
@@ -458,7 +470,7 @@ function createKit(env) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { createKit, settingsZpl, matchStock, makeStockId, storeNameOk, printBlock,
+  module.exports = { createKit, settingsZpl, matchStock, stockChanged, makeStockId, storeNameOk, printBlock,
     STOCK_MATCH_MM, KIT_RECHECK_MS, KIT_STATUS_FRESH_MS };
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
