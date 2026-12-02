@@ -70,5 +70,5 @@ browser. CI's spec drift job warns, without failing, when a pull request changes
   case is meant to change, and commit the STLs and renders with the model change. The STLs and the sliced 3MFs in
   `print/` are regenerated, never hand-edited.
 - There are no secrets in the repository, and none should be added. Wi-Fi credentials live only in the device's NVS.
-- The partition table and bootloader change only over USB (`idf.py flash`); an app image must fit the 0x1E0000 OTA
+- The partition table and bootloader change only over USB (`idf.py flash`); an app image must fit the 0x1A0000 OTA
   slot. Before testing or reporting on a device, match its running firmware version to the commit you built.

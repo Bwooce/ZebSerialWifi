@@ -80,7 +80,7 @@ jobs:
         shell: bash
         run: |
           size=$(stat -c %s firmware/build/zebserial.bin)
-          echo "zebserial.bin: $size bytes of 1966080 (ota_0 0x1E0000)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "zebserial.bin: $size bytes of 1703936 (ota_0 0x1A0000)" | tee -a "$GITHUB_STEP_SUMMARY"
 
   changes:
     name: Changed paths

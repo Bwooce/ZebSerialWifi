@@ -1,8 +1,10 @@
-# ZebSerialWifi on the XIAO ESP32-C6 (4 MB flash): two OTA app slots with rollback.
+# ZebSerialWifi on the XIAO ESP32-C6 (4 MB flash): two OTA app slots with rollback, and a LittleFS store.
 # nvs keeps its old offset and size, so the settings survive the change from the single-app layout.
+# The app slots shrank from 1920 KiB to 1664 KiB each to make room for the storage partition (the label store).
 # Name,    Type, SubType, Offset,   Size
 nvs,       data, nvs,     0x9000,   0x6000
 otadata,   data, ota,     0xf000,   0x2000
 phy_init,  data, phy,     0x11000,  0x1000
-ota_0,     app,  ota_0,   0x20000,  0x1E0000
-ota_1,     app,  ota_1,   0x200000, 0x1E0000
+ota_0,     app,  ota_0,   0x20000,  0x1A0000
+ota_1,     app,  ota_1,   0x1C0000, 0x1A0000
+storage,   data, littlefs, 0x360000, 0xA0000

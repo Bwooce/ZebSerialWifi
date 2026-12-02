@@ -63,7 +63,7 @@ context: |
     Console); CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024 and CONFIG_LWIP_MAX_SOCKETS=16 (Constraints, this file);
     CONFIG_PARTITION_TABLE_CUSTOM with CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv" and
     CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE (ota-updates); CONFIG_COMPILER_OPTIMIZATION_SIZE (optimise for size,
-    to keep the app image small against its 0x1E0000 slot); CONFIG_LWIP_IPV6 and CONFIG_LWIP_IPV6_AUTOCONFIG
+    to keep the app image small against its 0x1A0000 slot); CONFIG_LWIP_IPV6 and CONFIG_LWIP_IPV6_AUTOCONFIG
     (print-bridge dual-stack listener, wifi-provisioning IPv6 addresses); CONFIG_UART_ISR_IN_IRAM (the UART driver then
     allocates the printer link's interrupt with ESP_INTR_FLAG_IRAM, so it runs while the flash cache is off, for
     example during an OTA write or an NVS commit).
@@ -96,7 +96,7 @@ context: |
 
   ## Constraints
   - Flash 4 MB. partitions.csv: nvs 0x9000 size 0x6000, otadata 0xf000 0x2000, phy_init 0x11000 0x1000,
-    ota_0 0x20000 0x1E0000, ota_1 0x200000 0x1E0000. An app image must fit 0x1E0000 (1,966,080 bytes).
+    ota_0 0x20000 0x1A0000, ota_1 0x1C0000 0x1A0000, storage (littlefs) 0x360000 0xA0000. An app image must fit 0x1A0000 (1,703,936 bytes).
     The partition table and bootloader change only over USB (idf.py flash); NVS keeps offset 0x9000.
   - httpd task stack 8192 bytes (web.c web_start(): cfg.stack_size), max_open_sockets 4, lru_purge_enable,
     max_uri_handlers 24 with 22 registered (a third new handler needs the limit raised). One server task
