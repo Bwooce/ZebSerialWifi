@@ -12,8 +12,8 @@ The bridge SHALL keep one table of label pages, each with a slug, a title and a 
 - **THEN** it SHALL return NULL
 
 ### Requirement: Serving page files
-`GET /labels/<name>` SHALL serve the files embedded from `firmware/main/pages/`: `designer` and `cable` (HTML),
-`kit.js` and `fabric.min.js`. Each is gzipped at build time and sent with `Content-Encoding: gzip`. Any other name
+`GET /labels/<name>` SHALL serve the files embedded from `firmware/main/pages/`: `designer` and `cable` (HTML)
+and `kit.js`. Each is gzipped at build time and sent with `Content-Encoding: gzip`. Any other name
 MUST get 404. The route SHALL pass the Host header guard and SHALL redirect to the setup page over the setup access
 point.
 

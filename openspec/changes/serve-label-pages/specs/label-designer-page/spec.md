@@ -2,9 +2,9 @@
 
 ### Requirement: Designer page
 The bridge SHALL serve a general label designer at `/labels/designer`: a design is a set of text, image, line and
-box elements on a label, rendered in the browser to a 1-bit image and printed as ZPL through the kit. Fabric.js
-SHALL be loaded from `/labels/fabric.min.js` and used only for selecting, dragging and resizing. What the editor
-shows SHALL be drawn by the renderer that prints.
+box elements on a label, rendered in the browser to a 1-bit image and printed as ZPL through the kit. Selecting,
+dragging and resizing SHALL be the page's own pointer handling, with no drawing library. What the editor shows
+SHALL be drawn by the renderer that prints.
 
 **Source**: `firmware/main/pages/designer.html` `Editor`, `renderBits()`, `labelZpl()`
 

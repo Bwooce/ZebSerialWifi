@@ -40,7 +40,7 @@ the back room.
 
 ## Constraints
 
-- 4 MB flash. The app image is 1,088,160 bytes today. The two pages and Fabric.js add about 160 KB gzipped.
+- 4 MB flash. The app image is 1,088,160 bytes today. The two pages and the kit add about 70 KB gzipped (Fabric.js, 87 KB gzipped, was dropped: see the Designer section).
 - The partition table changes only over USB. NVS must stay at 0x9000, size 0x6000.
 - One HTTP server task runs every handler; four open sockets; 8192-byte handler stack; no large buffers on the
   stack. A handler must not wait on the printer except where one already does.
@@ -146,8 +146,9 @@ No `storage` partition (old table), or a failed mount (section 2):
 
 ### 4. Pages in the firmware
 
-- Sources in `firmware/main/pages/`: `designer.html`, `cable.html`, `kit.js`, `fabric.min.js` (5.3.0, MIT, with its
-  licence notice kept). Fabric.js moves out of the Designer's HTML into its own file so the browser caches it.
+- Sources in `firmware/main/pages/`: `designer.html`, `cable.html`, `kit.js`. Fabric.js is not shipped: the stand-alone
+  page used it only for selecting, dragging and resizing whole-dot, unrotated boxes, which the Designer now does
+  with about 300 lines of its own Pointer Events code (assessed 2 December 2026: 313 KB, 87.5 KB gzipped).
 - The build gzips each file and embeds it (`EMBED_FILES`). Gzipping is a build step in CMake using Python, which
   ESP-IDF already requires.
 - One wildcard handler, `GET /labels/*`, serves them from a table: name, embedded data, content type. Replies carry
@@ -168,7 +169,7 @@ No `storage` partition (old table), or a failed mount (section 2):
   go from 22 to 30: `/status`, `/labels/*`, three for `/api/store/*`, `GET` and `POST` on `/api/labels`, and
   `/store_erase`.
 - `tools/check_page_js.py` checks the scripts in `firmware/main/pages/*.html` and `kit.js` in place of
-  `tools/cable-labels.html`. Fabric.js is not checked.
+  `tools/cable-labels.html`.
 
 ### 5. The kit (`kit.js`)
 
@@ -240,7 +241,7 @@ Moves to `firmware/main/pages/cable.html` with its layout logic unchanged. Diffe
 
 `firmware/main/pages/designer.html`, from the owner's `label-printer_3.html`. Differences:
 
-- Fabric.js loaded from `/labels/fabric.min.js`.
+- No drawing library: the editor's selection, marquee, handles, drag and resize are the page's own code.
 - Designs and stock presets in the store, not `localStorage`. The cap of 12 remembered designs goes; space is the
   limit, and the page shows free space.
 - Live status and the loaded stock from the bridge through the kit, replacing the ZBICORS status program, the

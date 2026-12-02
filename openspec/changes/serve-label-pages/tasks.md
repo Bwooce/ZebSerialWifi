@@ -499,7 +499,8 @@ session does not have it.
       the user (selection, multi-select, handles, rotation, snapping, keyboard). Report the list and an estimate to
       the lead before changing anything. The lead rules: replace it with the page's own pointer handling (then
       `fabric.min.js` leaves `pages/`, `s_label_files[]` and the specs), or keep it as the separately cached file.
-- [ ] 3.1.1 Copy the page in without line 628 (Fabric.js); load `/labels/fabric.min.js?v=` and `kit.js?v=`.
+- [ ] 3.1.1 Ruling after 3.1.0: Fabric.js is replaced. Copy the page in without line 628 (Fabric.js); load
+      `kit.js?v=`; the `Editor` selects, drags and resizes with its own Pointer Events code. No `fabric.min.js`.
 - [ ] 3.1.2 Delete `LOGO_SRC`, `defaultDesign()`'s price tag, the `s-pricetag` seed and `upgradeDefault()`. Add
       `starterDesign()` with `STARTER_W_MM = 50`, `STARTER_L_MM = 25`.
       Check: `grep -c 'JazzJuno\|NotSticky\|pricetag\|Label LIVE\|iVBORw0KGgo' firmware/main/pages/designer.html`
