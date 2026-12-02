@@ -207,9 +207,10 @@ not detected, SHALL NOT block. `opts.force` SHALL send anyway.
 ### Requirement: Store not ready notice
 When the store is not ready, the kit SHALL show one notice that saving is off, with the reason: the bridge needs
 its one-off USB flash (store absent), or label storage is damaged and can be erased on the Bridge page (mount
-failed). Pages SHALL disable their save controls and SHALL NOT fall back to the browser's own storage.
+failed). A page's save SHALL then keep the work only in the page and say so, and pages SHALL NOT fall back to the
+browser's own storage.
 
-**Source**: `firmware/main/pages/kit.js` `storeNotice()`
+**Source**: `firmware/main/pages/kit.js` `storeNotice()`; `firmware/main/pages/designer.html` `saveDesign()`; `firmware/main/pages/cable.html` `canSave()`
 
 #### Scenario: Updated over the air only
 - **WHEN** a label page opens on a bridge with no `storage` partition
@@ -343,8 +344,9 @@ bridge's own sentence for a refusal. A write's limit SHALL be `KIT_STORE_MS` (80
 - **THEN** the limit SHALL be 33600 ms
 
 ### Requirement: Stock changed notice
-When a fresh reading names a different loaded stock from the one the page is working with, the kit SHALL show a
-notice naming the reported length, with a link to `/`. It MUST NOT navigate by itself.
+When a fresh reading names a different loaded stock from the one the page is working with, and the bridge's `home`
+(the page `/` would open) is not this page, the kit SHALL show a notice naming the reported length, with a link to
+`/`. It MUST NOT navigate by itself.
 
 **Source**: `firmware/main/pages/kit.js` `stockNotice()`, `stockChanged()`; `tools/test_kit.mjs`
 

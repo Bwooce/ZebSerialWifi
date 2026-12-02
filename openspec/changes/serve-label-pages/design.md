@@ -274,8 +274,11 @@ Moves to `firmware/main/pages/cable.html` with its layout logic unchanged. Diffe
 - The page is made light for a small server (added 2 December 2026 at the owner's request):
   - Saving is deliberate (Save, leaving the editor, before a print), with an "unsaved" mark between, so dragging
     an element does not write flash or queue requests. A failed save keeps the work and can be retried.
-  - Opening the Designer costs the page, the kit, one `/api/labels` call, the design index and one design.
-  - Imported images are scaled to the size they print at before they are stored.
+  - Opening the Designer costs nine requests with a store that is ready, at most three at once: the page, the kit,
+    `/api/labels` with `/api/status`, `stocks/all`, then `page-designer/settings`, `page-designer/rows` and
+    `designs/index` together, then one design. With no index it adds the listing and a read of each design not in it.
+  - Imported images are scaled down before they are stored, to no more than 8 pixels per printer dot each way
+    (`IMG_SS`).
   - Fabric.js (two thirds of the page) is gone. It was assessed at the start of stage 3 and replaced by the page's own
     pointer handling, which the page's tests cover (`tools/test_designer.mjs`). The editor may feel different in
     overlap picking, touch marquee, proportional corner drag and 24 px touch handles; the owner's original file stays
@@ -351,14 +354,15 @@ OpenSpec does not carry a Notes section of a delta into the main spec, so the ga
 a bullet under Notes, Known deviations in the owning spec when the change is archived.
 
 - label-designer-page, Designs on the bridge: the times that decide whether a design was changed elsewhere (`saved`,
-  `lastUsed`) and that order the list are each device's own clock (`firmware/main/pages/designer.html:1824`,
-  `:1844`, `:2094`), and `editConflict()` (`:997`) compares them across devices. A device with a clock that is wrong
+  `lastUsed`) and that order the list are each device's own clock (`firmware/main/pages/designer.html:1822`,
+  `:1842`, `:2093`), and `editConflict()` (`:997`) compares them across devices. A device with a clock that is wrong
   can miss a conflict or raise a false one.
 - label-designer-page, Print rows kept between visits: on `pagehide` the page sends its merged copy of
-  `page-designer/rows` in one keepalive PUT without reading it first (`designer.html:2151-2156`), so a change made on
+  `page-designer/rows` in one keepalive PUT without reading it first (`designer.html:2150-2155`), so a change made on
   another device in the same seconds is overwritten. A body over `Kit.KEEPALIVE_MAX` (64 KB) is not sent at all.
 - label-pages, Stock presets are written read-modify-write: two devices saving presets at once is last write wins,
-  because the read and the PUT are two requests (`firmware/main/pages/kit.js:503` `readRaw()`, `:512` `putStocks()`).
-- Not a requirement, recorded for the owner: the Designer sends an uncompressed `^GFA` (`designer.html:1241` `toHex()`,
-  `:1251` `labelBody()`), 42 KB for a 60 x 20 mm label, where the cable page's ASCII compression gives about 3 KB for
-  the same size. A long batch is slower than it needs to be. Candidate: reuse the cable page's row compression.
+  because the read and the PUT are two requests (`firmware/main/pages/kit.js:563` `readRaw()`, `:572` `putStocks()`).
+- cable-label-page, Default label and layout settings: the page reads `page-cable/settings` and `rows` once
+  (`firmware/main/pages/cable.html:575` `loadStored()`) and then writes whole items (`:531` `saveNow()`), with no
+  read-merge-write. A tab left open on one device overwrites the rows and settings saved from another at its next
+  change.

@@ -200,9 +200,11 @@ saying the stock could not be checked.
 - **WHEN** a 60 mm long design is printed with a 27 mm printable stock loaded
 - **THEN** the page SHALL refuse and name both lengths
 
-#### Scenario: Design one dot over
-- **WHEN** a 60 x 40 mm design at 300 dpi (709 x 472 dots) is printed on a 60 x 40 mm label
-- **THEN** the page SHALL print, because the difference is inside `FIT_TOL_MM`
+#### Scenario: Older file a little over the label
+- **GIVEN** a 60 x 40 mm design at 300 dpi from an older file, 720 x 480 dots (60.96 x 40.64 mm at 11.811 dots/mm)
+- **WHEN** it is printed on a label read as 709 x 472 dots (60.03 x 39.96 mm)
+- **THEN** the page SHALL print, because it is over by 11 dots (0.93 mm) across and 8 dots (0.68 mm) down, both inside
+  `FIT_TOL_MM`
 
 ### Requirement: Designs are rebuilt from known fields
 A design read from a file or from the store SHALL be rebuilt from its known fields only, each checked by type and

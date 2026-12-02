@@ -535,13 +535,13 @@ bridge".
 "Design files".
 
 - [x] 3.3.1 `Designs` over `Kit.store`: items `designs/<id>` and `designs/index`
-      (`[{ id, name, dpi, W, H, lastUsed }]`). Rebuild the index when its ids differ from the listing. No cap of 12.
+      (`[{ id, name, dpi, W, H, presetId, lastUsed, saved }]`). Rebuild the index when its ids differ from the listing. No cap of 12.
       Opening the Designer reads the index and one design body, no more.
 - [x] 3.3.1a Saving is deliberate: a design is written to the bridge on Save, on leaving the editor view and before a
       print, never on each edit. Between saves the page shows an "unsaved" mark and keeps the work in memory. A
       refused or failed save (bridge busy, store full) keeps the work, says why in one sentence and offers to try
       again; `beforeunload` warns while there is unsaved work.
-- [ ] 3.3.1b An imported image is scaled down to the size it prints at (its box in dots, times the 8 samples per
+- [x] 3.3.1b An imported image is scaled down to the size it prints at (its box in dots, times the 8 samples per
       dot the renderer uses) before it is stored, so a design never carries more pixels than the printer can use.
 - [x] 3.3.2 `normaliseDesign()`: a design with no `stock.W`/`stock.H` gets them from the nominal rule
       (`wMm * (dpi === 300 ? 12 : 8)`), and they are kept from then on. `labelDots()` returns the stored dots.

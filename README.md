@@ -324,7 +324,7 @@ change rolls shows a notice with a link to the page for the new labels; it does 
 **Designer.** A general label designer. A design is text, images, lines and boxes on a label, drawn at 203 or 300 dpi.
 The Editor view moves and resizes elements; the Print view fills in the values of any variables, one row per label
 or batch, and prints. Text can be made a variable, and each variable becomes a column in Print. The rows you type
-are kept for next time. Images are scaled down to the size they print at before they are stored.
+are kept for next time. Images are scaled down before they are stored, to no more than 8 pixels per printer dot.
 
 - Designs are kept on the bridge, so every device sees the same ones. Nothing is saved while you drag: an "unsaved"
   mark shows until you press Save, leave the Editor view or print, which saves first. An untouched starter or a blank new design is
