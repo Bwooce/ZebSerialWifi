@@ -11,9 +11,10 @@ the 4 MB flash. The label store SHALL be a LittleFS filesystem on it, mounted at
 - **THEN** it SHALL find `storage` and mount the store
 
 ### Requirement: First format and mount failures
-The bridge SHALL format the store only when the NVS flag `STORE_FLAG_KEY` is absent, and SHALL set the flag once
-the freshly formatted store mounts. With the flag set, a failed mount MUST leave the partition untouched and the
-store unavailable. A missing partition or a failed mount SHALL be logged and MUST NOT restart the bridge.
+The bridge SHALL first try to mount the store without formatting. It SHALL format the store only when that mount
+fails and the NVS flag `STORE_FLAG_KEY` is known to be absent, and SHALL set the flag once a store mounts. With the
+flag set, or when the flag cannot be read, a failed mount MUST leave the partition untouched and the store
+unavailable. A missing partition or a failed mount SHALL be logged and MUST NOT restart the bridge.
 
 **Source**: `firmware/main/store.c` `store_init()`, `store_state()`, `STORE_FLAG_KEY`
 
@@ -21,6 +22,15 @@ store unavailable. A missing partition or a failed mount SHALL be logged and MUS
 - **GIVEN** the partition holds old app image bytes and the flag is absent
 - **WHEN** the bridge boots
 - **THEN** it SHALL format the partition, mount it and set the flag
+
+#### Scenario: Settings erased, designs kept
+- **GIVEN** the store holds designs and NVS has been erased, so the flag is absent
+- **WHEN** the bridge boots
+- **THEN** the store SHALL mount with its designs, nothing SHALL be formatted, and the flag SHALL be set again
+
+#### Scenario: Flag cannot be read
+- **WHEN** reading the flag fails with an error other than "not found" and the mount fails
+- **THEN** `store_state()` SHALL be `STORE_FAILED` and nothing SHALL be formatted
 
 #### Scenario: Damaged store
 - **GIVEN** the flag is set

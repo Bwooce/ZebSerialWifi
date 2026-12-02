@@ -106,7 +106,11 @@ partition. That state is supported: see section 3.
   6.1. If it does not, the fallback is ESP-IDF's FAT with wear levelling, behind the same module interface.
 - Mounting. After the USB flash the partition holds old app bytes, and a filesystem cannot tell that from a
   corrupt store. So an NVS flag records that the store has been formatted. (call)
-  - Flag absent: format, mount, set the flag. This is the first boot on the new layout.
+  - Always try a plain mount first. If it succeeds the store is used as it is and the flag is set, whatever the flag
+    said. So erasing NVS (which `settings_init()` does by itself when NVS has no free pages) never costs the designs.
+  - Mount failed and the flag is known to be absent: format, mount, set the flag. This is the first boot on the new
+    layout.
+  - Mount failed and the flag cannot be read: leave the store unavailable. An NVS read error must not cause a format.
   - Flag present and the mount fails: leave the store unavailable and log it. Nothing is formatted, so a damaged
     store is never wiped silently. The Bridge page then offers "Erase label storage" (`POST /store_erase`, guarded
     like the other forms), which formats and mounts.
