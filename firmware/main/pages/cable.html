@@ -509,30 +509,72 @@ const DEFAULTS = { wMm: 60, lMm: 20, cableMm: 3, edgeMm: 2.5, gapMm: 1, vMm: 1.5
 const FONTS = ['DIN Condensed', 'Helvetica Neue', 'Arial', 'Arial Narrow', 'Avenir Next Condensed', 'DIN Alternate', 'Menlo', 'Verdana'];
 const S = Object.assign({}, DEFAULTS);
 
-/* Settings and rows are kept in the bridge's label store (collection page-cable), after the first load and only
- * while the store is ready. A save is one-shot, 500 ms after the last change. */
+/* Settings and rows are kept in the bridge's label store (collection page-cable). Nothing is saved until the stored
+ * values have been read (a failed read leaves the page unsaved this visit) and only while the store is ready. A save
+ * is a one-shot timer, 500 ms after the last change, and never two at once. */
 const COLL = 'page-cable', SAVE_MS = 500;
-let loaded = false, saveTimer = null, saveFailed = false;
+const STORED_MAX_MM = 500, STORED_MAX_ROWS = 200;   /* the page's inputs have a minimum but no maximum */
+let loaded = false, loading = false, saveTimer = null, saving = false, dirty = false, saveFailed = false;
+const touched = new Set();   /* settings the user changed since the page opened */
+let rowsTouched = false;
 const canSave = () => loaded && Kit.state.store === 'ready';
 function saveNow() {
   saveTimer = null;
   if (!canSave()) return;
+  if (saving) { dirty = true; return; }
+  saving = true;
   Promise.all([Kit.store.put(COLL, 'settings', S), Kit.store.put(COLL, 'rows', rows)]).then(() => {
     if (saveFailed) { saveFailed = false; Kit.notice('save', ''); }
   }, e => {
     if (!saveFailed) { saveFailed = true; Kit.notice('save', 'Not saved: ' + esc(e && e.message ? e.message : 'the bridge refused.')); }
-  });
+  }).then(() => { saving = false; if (dirty) { dirty = false; saveNow(); } });
 }
 function scheduleSave() {
   if (!canSave()) return;
   if (saveTimer) clearTimeout(saveTimer);
   saveTimer = setTimeout(saveNow, SAVE_MS);
 }
+function flushSave() {
+  if (!saveTimer) return;
+  clearTimeout(saveTimer);
+  saveNow();
+}
 const saveSettings = scheduleSave;
 
 let rows = [{ a: 'NAS → SW1 port 12', b: '', q: 1 }];
 let active = 0;
-const saveRows = scheduleSave;
+const saveRows = () => { rowsTouched = true; scheduleSave(); };
+
+/* A stored value is taken only when its type matches the default and it is inside what the page's inputs allow. */
+function storedSetting(k, v) {
+  const d = DEFAULTS[k];
+  if (typeof d === 'boolean') return typeof v === 'boolean' ? v : d;
+  if (k === 'font') return FONTS.includes(v) ? v : d;
+  const el = $(`[data-k="${k}"]`), min = el ? parseFloat(el.min) : 0;
+  return typeof v === 'number' && isFinite(v) && v >= min && v <= STORED_MAX_MM ? v : d;
+}
+function applyStored(sv, rv) {
+  if (sv && typeof sv === 'object' && !Array.isArray(sv))
+    for (const k of Object.keys(DEFAULTS)) if (!touched.has(k)) S[k] = storedSetting(k, sv[k]);
+  if (!rowsTouched && Array.isArray(rv) && rv.length)
+    rows = rv.slice(0, STORED_MAX_ROWS).map(r => ({ a: String((r && r.a) || ''), b: String((r && r.b) || ''), q: Math.max(1, parseInt(r && r.q, 10) || 1) }));
+}
+/* Only a null (nothing stored) means defaults; a failed read must not become that, or the next save would overwrite
+ * the stored data. It is tried again at each kit refresh (Check again) until it succeeds. */
+function loadStored() {
+  if (loaded || loading || Kit.state.store !== 'ready') return;
+  loading = true;
+  Promise.all([Kit.store.get(COLL, 'settings'), Kit.store.get(COLL, 'rows')]).then(([sv, rv]) => {
+    applyStored(sv, rv);
+    if (!rowsTouched) active = 0;
+    loaded = true;
+    Kit.notice('read', '');
+    syncSettings();
+    if (!rowsTouched) renderRows(); else refresh();
+  }, () => {
+    Kit.notice('read', 'The saved settings could not be read, so changes are not saved. Use Check again to try once more.');
+  }).then(() => { loading = false; });
+}
 
 // ---------- layout ----------
 function geom() {
@@ -756,12 +798,7 @@ $$('[data-k]').forEach(el => el.addEventListener('input', () => {
   if (el.type === 'checkbox') S[k] = el.checked;
   else if (el.type === 'number') { const v = parseFloat(el.value); if (!isFinite(v)) return; S[k] = v; }
   else S[k] = el.value.trim();
-  saveSettings(); syncSettings(); refresh();
-}));
-// a text field left empty goes back to its default
-$$('[data-k]').forEach(el => el.addEventListener('change', () => {
-  if (el.type !== 'text' || el.value.trim()) return;
-  S[el.dataset.k] = DEFAULTS[el.dataset.k]; el.value = S[el.dataset.k]; saveSettings(); syncSettings();
+  touched.add(k); saveSettings(); syncSettings(); refresh();
 }));
 $('#printerChip').addEventListener('click', () => { const d = $('#printerSettings'); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
 
@@ -776,6 +813,7 @@ $('#printBtn').addEventListener('click', async () => {
   const bad = rendered.filter(x => !x.out.fits || !x.out.g.ok);
   if (bad.length) { showStatus('err', `<span class="dot err"></span><span>${bad.length} row${bad.length === 1 ? '' : 's'} won't fit the label (first: “${esc(bad[0].r.a || bad[0].r.b)}”). Shorten the text or use two lines.</span>`); return; }
   if (n > 50 && !confirm(`Print ${n} labels?`)) return;
+  flushSave();
   const zpl = rendered.map(x => labelZpl(x.out, x.r.q)).join('');
   const b = $('#printBtn'); b.disabled = true;
   showStatus('sending', `<span class="spinner"></span><span>Sending ${n} label${n === 1 ? '' : 's'} (${(zpl.length / 1024).toFixed(1)} KB) to the bridge…</span>`);
@@ -785,12 +823,10 @@ $('#printBtn').addEventListener('click', async () => {
   if (res.ok) {
     const t = new Date().toLocaleTimeString('en-AU', { hour: 'numeric', minute: '2-digit' });
     showStatus('ok', `<span class="dot ok"></span><span><span class="lead">Sent ${n} label${n === 1 ? '' : 's'}</span> at ${t}. ${esc(text)}</span>`);
-  } else if (res.status) {
-    showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text || res.status)}</span>`);
-  } else if (res.status === 0 && text && !/^The bridge (could not be reached|did not answer in time)/.test(text)) {
-    showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text)}</span>`);
-  } else {
+  } else if (res.kind === 'unreachable') {
     showStatus('err', `<span class="dot err"></span><span>Couldn't reach the bridge. Check it is switched on.</span>`);
+  } else {
+    showStatus('err', `<span class="dot err"></span><span>The bridge said: ${esc(text || res.status)}</span>`);
   }
   b.disabled = false; refresh();
 });
@@ -802,24 +838,15 @@ function noteDpi() {
 let lastDpmm = null;
 Kit.onChange(() => {
   noteDpi();
+  loadStored();
   const d = Kit.dpmm();
   if (d !== lastDpmm) { lastDpmm = d; refresh(); }
 });
 syncSettings();
 renderRows();
 window.addEventListener('resize', refreshPreview);
-Kit.init({ slug: 'cable' }).then(() => Promise.all([
-  Kit.store.get(COLL, 'settings').catch(() => null),
-  Kit.store.get(COLL, 'rows').catch(() => null)
-])).then(([sv, rv]) => {
-  if (sv && typeof sv === 'object' && !Array.isArray(sv)) Object.assign(S, sv);
-  if (Array.isArray(rv) && rv.length) rows = rv.map(r => ({ a: String((r && r.a) || ''), b: String((r && r.b) || ''), q: Math.max(1, parseInt(r && r.q, 10) || 1) }));
-  active = 0;
-  loaded = true;
-  noteDpi();
-  syncSettings();
-  renderRows();
-});
+window.addEventListener('pagehide', flushSave);
+Kit.init({ slug: 'cable' }).then(() => { noteDpi(); loadStored(); });
 </script>
 </body>
 </html>
